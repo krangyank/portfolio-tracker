@@ -6788,7 +6788,7 @@ function SavingsTab({ accounts, properties, contributions, onAdd, onRemove, onUp
           </div>
         </div>
       )}
-      <p className="text-[10px] mt-1" style={{ color: SLATE }}>เวอร์ชันแอป: 24 พ.ย. 10:00 (v-est1)</p>
+      <p className="text-[10px] mt-1" style={{ color: SLATE }}>เวอร์ชันแอป: 30 พ.ย. 23:30 (v-sells1)</p>
       <div className="flex gap-2 mb-2 mt-1">
         <div className="flex-1 flex items-center gap-2 rounded-xl px-3 py-2" style={{ background: 'white', border: `1px solid ${BORDER}` }}>
           <Search size={14} color={SLATE} />
@@ -7937,9 +7937,11 @@ function ReportsTab({ contributions, accounts, costBasisByAccount, history }) {
   const duplicateSymbols = symbolRollup.filter((r) => r.accountNames.length > 1);
   const allSells = useMemo(() => {
     const list = [];
-    accounts.forEach((a) => (a.holdings || []).forEach((h) => (h.sells || []).forEach((s) => list.push({ ...s, symbol: h.symbol }))));
-    return list;
+    accounts.forEach((a) => (a.holdings || []).forEach((h) => (h.sells || []).forEach((s) => list.push({ ...s, symbol: h.symbol || h.name || '(ยังไม่ตั้งชื่อ)' }))));
+    // เรียงรายการขายล่าสุดขึ้นก่อน (เดิมเรียงตามลำดับบัญชี/หุ้น ทำให้รายการใหม่ไปอยู่ท้ายแล้วถูกตัดออกจาก 10 รายการแรก)
+    return list.sort((x, y) => String(y.date || '').localeCompare(String(x.date || '')));
   }, [accounts]);
+  const [showAllRealized, setShowAllRealized] = useState(false);
   const totalRealizedAllTime = allSells.reduce((s, x) => s + Number(x.gain || 0), 0);
 
   const [periodType, setPeriodType] = useState('month');
@@ -8000,9 +8002,14 @@ function ReportsTab({ contributions, accounts, costBasisByAccount, history }) {
       <Card>
         <p className="text-xs mb-3" style={{ color: SLATE }}>กำไร/ขาดทุนที่รับรู้แล้วจากการขาย (สะสมทั้งหมด)</p>
         <p className="text-xl mb-3" style={{ color: totalRealizedAllTime >= 0 ? GOOD : BAD }}>{totalRealizedAllTime >= 0 ? '+' : ''}฿{fmt(totalRealizedAllTime)}</p>
-        {allSells.slice(0, 10).map((s) => (
-          <div key={s.id} className="flex justify-between text-xs mb-2"><span>{s.date} · {s.symbol}</span><span style={{ color: s.gain >= 0 ? GOOD : BAD }}>{s.gain >= 0 ? '+' : ''}฿{fmt(s.gain)}</span></div>
+        {(showAllRealized ? allSells : allSells.slice(0, 10)).map((s, i) => (
+          <div key={s.id || i} className="flex justify-between text-xs mb-2"><span>{formatDateDMY(s.date)} · {s.symbol}</span><span style={{ color: s.gain >= 0 ? GOOD : BAD }}>{s.gain >= 0 ? '+' : ''}฿{fmt(s.gain)}</span></div>
         ))}
+        {allSells.length > 10 && (
+          <button onClick={() => setShowAllRealized(!showAllRealized)} className="text-xs font-semibold mt-1" style={{ color: BRASS }}>
+            {showAllRealized ? 'ย่อเหลือ 10 รายการล่าสุด ▴' : `ดูทั้งหมด ${allSells.length} รายการ ▾`}
+          </button>
+        )}
         {allSells.length === 0 && <p className="text-xs" style={{ color: SLATE }}>ยังไม่มีประวัติการขาย</p>}
       </Card>
     </div>
