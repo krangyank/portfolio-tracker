@@ -3218,7 +3218,7 @@ function buildVetVisitShareText(dog, visit) {
     else if (lr.type === 'organExams') lines.push(`🫁 อวัยวะ (${record.organ || ''}): ${record.note || '-'}`);
     else if (lr.type === 'imaging') lines.push(`🩻 ${record.type || 'Imaging'}: ${record.note || '-'}`);
     else if (lr.type === 'weights') lines.push(`⚖️ น้ำหนัก: ${record.weight} กก.`);
-    else if (lr.type === 'medications') lines.push(`💊 ยา: ${record.name}${record.dose ? ' ' + record.dose : ''}`);
+    else if (lr.type === 'medications') lines.push(`💊 ยา: ${medNameStr(record)}${medHowStr(record) ? `\n     วิธีกิน: ${medHowStr(record)}` : ''}`);
     else if (lr.type === 'expenses') lines.push(`🧾 ค่าใช้จ่าย: ฿${fmt(record.amount)} (${record.category || ''})`);
     else if (lr.type === 'appointments') lines.push(`📅 นัดครั้งถัดไป: ${formatDateThai(record.date)}${record.hospital ? ' · ' + record.hospital : ''}${record.purpose ? ' · ' + record.purpose : ''}`);
   });
@@ -3367,7 +3367,7 @@ async function renderVetVisitDetailCard(dog, visit) {
     else if (lr.type === 'organExams') rows.push({ icon: '🫁', label: `อวัยวะ (${record.organ || ''})`, value: record.note || '-' });
     else if (lr.type === 'imaging') rows.push({ icon: '🩻', label: record.type || 'Imaging', value: record.note || '-' });
     else if (lr.type === 'weights') rows.push({ icon: '⚖️', label: 'น้ำหนัก', value: `${record.weight} กก.` });
-    else if (lr.type === 'medications') rows.push({ icon: '💊', label: 'ยา', value: `${record.name}${record.dose ? ' ' + record.dose : ''}` });
+    else if (lr.type === 'medications') rows.push({ icon: '💊', label: 'ยา', value: `${medNameStr(record)}${medHowStr(record) ? ' — ' + medHowStr(record) : ''}` });
     else if (lr.type === 'expenses') rows.push({ icon: '🧾', label: 'ค่าใช้จ่าย', value: `฿${fmt(record.amount)} (${record.category || ''})` });
     else if (lr.type === 'appointments') rows.push({ icon: '📅', label: 'นัดครั้งถัดไป', value: `${formatDateThai(record.date)}${record.hospital ? ' · ' + record.hospital : ''}${record.purpose ? ' · ' + record.purpose : ''}` });
   });
@@ -3405,9 +3405,11 @@ function buildRecordCardMeta(dog, lr, record) {
     ...(record.doctor ? [{ icon: '👨‍⚕️', label: 'สัตวแพทย์', value: record.doctor }] : []),
     ...(record.purpose ? [{ icon: '📝', label: 'วัตถุประสงค์', value: record.purpose }] : []),
   ] };
-  if (lr.type === 'medications') return { eyebrow: 'ยา', title: `💊 ${record.name || 'ยา'}`, rows: [
-    { icon: '📅', label: 'วันที่', value: formatDateThai(record.date) },
+  if (lr.type === 'medications') return { eyebrow: 'ยา', title: `💊 ${medNameStr(record)}`, rows: [
+    { icon: '📅', label: 'วันที่', value: formatDateThai(record.date || record.startDate) },
     ...(record.dose ? [{ icon: '💊', label: 'ขนาดยา', value: record.dose }] : []),
+    ...(record.usage ? [{ icon: '📝', label: 'วิธีใช้', value: record.usage }] : []),
+    ...(record.timing ? [{ icon: '⏰', label: 'เวลา', value: record.timing }] : []),
   ] };
   if (lr.type === 'expenses') return { eyebrow: 'ค่าใช้จ่าย', title: `🧾 ${record.category || 'ค่าใช้จ่าย'}`, rows: [
     { icon: '📅', label: 'วันที่', value: formatDateThai(record.date) },
@@ -3437,6 +3439,9 @@ async function renderRecordPhotoCards(dog, visit) {
   return Promise.all(jobs);
 }
 // ดึงรูปต้นฉบับ (เต็มใบ ไม่ครอป ไม่ใส่กรอบ) ที่แนบไว้กับการพบหมอ + รายการที่เชื่อมโยง
+// ชื่อยา + ความแรง และวิธีกิน (ขนาด · วิธีใช้ · เวลา) — ใช้ในข้อความ/การ์ดแชร์ LINE ทุกจุด
+function medNameStr(m) { return `${m.name || 'ยา'}${m.strength && !String(m.name || '').includes(m.strength) ? ' ' + m.strength : ''}`; }
+function medHowStr(m) { return [m.dose, m.usage, m.timing].filter(Boolean).join(' · '); }
 async function fetchOriginalPhotoBlobs(dog, visit) {
   const urls = [];
   (visit.photos || []).forEach((ph) => ph && ph.url && urls.push(ph.url));
@@ -6817,7 +6822,7 @@ function SavingsTab({ accounts, properties, contributions, onAdd, onRemove, onUp
           </div>
         </div>
       )}
-      <p className="text-[10px] mt-1" style={{ color: SLATE }}>เวอร์ชันแอป: 3 ธ.ค. 20:30 (v-textgrow1)</p>
+      <p className="text-[10px] mt-1" style={{ color: SLATE }}>เวอร์ชันแอป: 3 ธ.ค. 21:00 (v-medhist1)</p>
       <div className="flex gap-2 mb-2 mt-1">
         <div className="flex-1 flex items-center gap-2 rounded-xl px-3 py-2" style={{ background: 'white', border: `1px solid ${BORDER}` }}>
           <Search size={14} color={SLATE} />
@@ -12942,19 +12947,26 @@ function VetVisitDetail({ accounts, dog, visit, hospitalList, onAddHospital, doc
 }
 
 // การ์ดแสดงผลตรวจ 1 รายการ (ใช้ร่วมกันทั้งผลเลือด/อวัยวะ/Imaging) — มีป้ายสรุปสั้น (label) แยกแยะเวลามีหลายรายการหมวดเดียวกันวันเดียวกัน (เช่น CBC ซ้ำหลายรอบ) และย่อข้อความยาวๆ ไว้ไม่ให้รกตา กดอ่านทั้งหมดได้ทีหลัง
-function MedicalResultCard({ record: r, typeLabel, onEdit, onAddPhoto, onRemovePhoto }) {
+function MedicalResultCard({ record: r, typeLabel, kindPill, highlightOrgan, onEdit, onAddPhoto, onRemovePhoto }) {
   const [expanded, setExpanded] = useState(false);
   const isWarning = (r.label || '').startsWith('⚠️');
-  const noteLong = (r.note || '').length > 90;
+  const noteLong = (r.note || '').length > 90 || (r.note || '').split('\n').length > 2;
+  // ตอนกรองตามอวัยวะ: ดึงเฉพาะบรรทัดที่พูดถึงอวัยวะนั้นมาโชว์ก่อน อ่านเร็วไม่ต้องกางทั้งใบ
+  const organLines = highlightOrgan ? (r.note || '').split(/\n+/).map((x) => x.trim()).filter((x) => x && x.includes(highlightOrgan)) : [];
   return (
     <Card>
       <div className="flex justify-between items-start">
         <div className="flex-1 min-w-0">
-          <p className="text-sm font-semibold">{typeLabel} · {formatDateThai(r.date)}</p>
+          <p className="text-sm font-semibold">{kindPill && <span className="text-[10px] font-bold px-2 py-0.5 rounded-full mr-1.5 align-middle" style={{ background: kindPill.bg, color: kindPill.fg }}>{kindPill.label}</span>}{typeLabel} · {formatDateThai(r.date)}</p>
+          {organLines.length > 0 && (
+            <div className="mt-1.5 rounded-lg px-2.5 py-1.5" style={{ background: '#F1E6CF' }}>
+              {organLines.map((x, i) => <p key={i} className="text-xs" style={{ color: '#6B4D18' }}>• {x}</p>)}
+            </div>
+          )}
           {(r.organs || []).length > 0 && <div className="flex flex-wrap gap-1 mt-1.5">{r.organs.map((o) => <span key={o} className="text-[10px] px-2 py-0.5 rounded-full" style={{ background: PAPER_DIM, color: INK }}>{o}</span>)}</div>}
           {r.label && <span style={{ background: isWarning ? '#FBEAEA' : '#FBEAE7', color: isWarning ? BAD : '#A64B3D' }} className="inline-block text-[11px] font-bold px-2 py-0.5 rounded-full mt-1.5">{r.label}</span>}
           {r.note && (
-            <p className="text-xs mt-1.5" style={{ color: SLATE, ...(expanded ? {} : { display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }) }}>{r.note}</p>
+            <p className="text-xs mt-1.5" style={{ color: SLATE, whiteSpace: 'pre-line', lineHeight: 1.6, ...(expanded ? {} : { display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }) }}>{r.note}</p>
           )}
           {noteLong && <button onClick={() => setExpanded(!expanded)} className="text-[11px] font-semibold mt-1" style={{ color: BRASS }}>{expanded ? 'ย่อ ▴' : 'อ่านทั้งหมด ▾'}</button>}
         </div>
@@ -12965,7 +12977,10 @@ function MedicalResultCard({ record: r, typeLabel, onEdit, onAddPhoto, onRemoveP
   );
 }
 function DogMedicalRecordsSection({ dog, onAddBloodTest, onUpdateBloodTest, onRemoveBloodTest, onAddOrganExam, onUpdateOrganExam, onRemoveOrganExam, onAddImaging, onUpdateImaging, onRemoveImaging, onAddMedicalPhoto, onRemoveMedicalPhoto, onUploadRecordPhoto, bloodTestTypeList, onAddBloodTestType, organTypeList, onAddOrganType, imagingTypeList, onAddImagingType, onAddImagingWithOrgans }) {
-  const [subTab, setSubTab] = useState('blood');
+  const [subTab, setSubTab] = useState('history');
+  const [hq, setHq] = useState('');
+  const [hType, setHType] = useState('all');
+  const [hOrgan, setHOrgan] = useState('');
   const [bt, setBt] = useState({ type: BLOOD_TEST_TYPES[0], date: new Date().toISOString().slice(0, 10), note: '', organs: [] });
   const [findOrgan, setFindOrgan] = useState('');
   const [oe, setOe] = useState({ organ: ORGAN_TYPES[0], date: new Date().toISOString().slice(0, 10), note: '' });
@@ -12981,7 +12996,18 @@ function DogMedicalRecordsSection({ dog, onAddBloodTest, onUpdateBloodTest, onRe
     const [scanError, setScanError] = useState('');
     const [scannedFile, setScannedFile] = useState(null);
     const [attach, setAttach] = useState(true);
-    return { fileRef, scanning, setScanning, scanError, setScanError, scannedFile, setScannedFile, attach, setAttach };
+    // แนบรูปอย่างเดียว (ไม่ให้ AI อ่าน) — เลือกได้หลายใบ
+    const plainRef = useRef(null);
+    const [plainFiles, setPlainFiles] = useState([]);
+    const [saving, setSaving] = useState(false);
+    return { fileRef, scanning, setScanning, scanError, setScanError, scannedFile, setScannedFile, attach, setAttach, plainRef, plainFiles, setPlainFiles, saving, setSaving };
+  }
+  // อัปโหลดรูปทั้งหมดของฟอร์ม (รูปที่ AI อ่าน ถ้าติ๊กแนบ + รูปที่แนบอย่างเดียว) คืนค่า array รูป
+  async function uploadFormPhotos(kind, scan) {
+    const files = [...(scan.scannedFile && scan.attach ? [scan.scannedFile] : []), ...scan.plainFiles];
+    const out = [];
+    for (const f of files) { try { out.push(await onUploadRecordPhoto(dog.id, kind, f)); } catch (e) { console.error('upload record photo failed', e); } }
+    return out.filter(Boolean);
   }
   const btScan = useScanState();
   const oeScan = useScanState();
@@ -12998,14 +13024,14 @@ function DogMedicalRecordsSection({ dog, onAddBloodTest, onUpdateBloodTest, onRe
     finally { scan.setScanning(false); if (scan.fileRef.current) scan.fileRef.current.value = ''; }
   }
   async function submitWithPhoto(kind, entry, scan, onAdd, resetForm) {
-    let finalEntry = entry;
-    if (scan.scannedFile && scan.attach) {
-      const photo = await onUploadRecordPhoto(dog.id, kind, scan.scannedFile);
-      finalEntry = { ...entry, photos: [photo] };
-    }
-    onAdd(dog.id, finalEntry);
-    resetForm();
-    scan.setScannedFile(null);
+    if (scan.saving) return;
+    scan.setSaving(true);
+    try {
+      const photos = await uploadFormPhotos(kind, scan);
+      onAdd(dog.id, photos.length ? { ...entry, photos } : entry);
+      resetForm();
+      scan.setScannedFile(null); scan.setPlainFiles([]);
+    } finally { scan.setSaving(false); }
   }
 
   function ScanButton({ scan, kind, label, onResult }) {
@@ -13022,6 +13048,20 @@ function DogMedicalRecordsSection({ dog, onAddBloodTest, onUpdateBloodTest, onRe
             แนบรูปที่ถ่ายนี้ไปกับรายการเลย (ไม่ต้องแนบซ้ำทีหลัง)
           </label>
         )}
+        <input ref={scan.plainRef} type="file" accept="image/*" multiple onChange={(e) => { const fs = Array.from(e.target.files || []); if (fs.length) scan.setPlainFiles([...scan.plainFiles, ...fs].slice(0, 10)); e.target.value = ''; }} className="hidden" />
+        <button type="button" onClick={() => scan.plainRef.current && scan.plainRef.current.click()} style={{ border: `1px solid ${BORDER}`, background: 'white', color: INK }} className="w-full rounded-lg py-2 text-sm flex items-center justify-center gap-2 mb-2">
+          <Camera size={14} color={SLATE} /> 📎 แนบรูปอย่างเดียว (ไม่ให้ AI อ่าน)
+        </button>
+        {scan.plainFiles.length > 0 && (
+          <div className="flex flex-wrap gap-1.5 mb-3">
+            {scan.plainFiles.map((f, i) => (
+              <span key={i} className="text-[11px] rounded-full pl-2.5 pr-1.5 py-1 flex items-center gap-1" style={{ background: PAPER_DIM, color: INK }}>
+                🖼 {f.name.slice(0, 14)}
+                <button type="button" aria-label="เอารูปนี้ออก" onClick={() => scan.setPlainFiles(scan.plainFiles.filter((_, j) => j !== i))}><X size={12} color={BAD} /></button>
+              </span>
+            ))}
+          </div>
+        )}
       </>
     );
   }
@@ -13029,10 +13069,83 @@ function DogMedicalRecordsSection({ dog, onAddBloodTest, onUpdateBloodTest, onRe
   return (
     <div>
       <div className="flex gap-2 mb-3">
-        {[{ id: 'blood', l: 'ตรวจเลือด' }, { id: 'organ', l: 'อวัยวะ' }, { id: 'imaging', l: 'Imaging' }].map((s) => (
+        {[{ id: 'history', l: '📋 ประวัติทั้งหมด' }, { id: 'blood', l: 'ตรวจเลือด' }, { id: 'organ', l: 'อวัยวะ' }, { id: 'imaging', l: 'Imaging' }].map((s) => (
           <button key={s.id} onClick={() => setSubTab(s.id)} style={{ background: subTab === s.id ? INK : PAPER_DIM, color: subTab === s.id ? 'white' : INK }} className="rounded-full px-3 py-1.5 text-xs">{s.l}</button>
         ))}
       </div>
+      {subTab === 'history' && (() => {
+        // รวมผลตรวจทุกประเภทเป็นเส้นเวลาเดียว ค้นหา/กรองตามประเภทและอวัยวะได้ จัดกลุ่มตามเดือน
+        const KIND = {
+          bloodTests: { label: 'ตรวจเลือด', bg: '#FBE7E2', fg: '#A33A22', tab: 'blood', setEdit: setEditingBt, remove: onRemoveBloodTest, title: (r) => r.type },
+          imaging: { label: 'Imaging', bg: '#E3ECF1', fg: '#2E5266', tab: 'imaging', setEdit: setEditingIm, remove: onRemoveImaging, title: (r) => r.type },
+          organExams: { label: 'อวัยวะ', bg: '#ECE8F5', fg: '#5B4A8B', tab: 'organ', setEdit: setEditingOe, remove: onRemoveOrganExam, title: (r) => r.organ },
+        };
+        const all = Object.keys(KIND).flatMap((k) => (dog[k] || []).map((r) => ({ k, r, organs: k === 'organExams' ? [r.organ].filter(Boolean) : (r.organs || []) })))
+          .sort((a, b) => String(b.r.date || '').localeCompare(String(a.r.date || '')));
+        const q = hq.trim().toLowerCase();
+        const pass = (x, ignoreType) => (ignoreType || hType === 'all' || x.k === hType)
+          && (!hOrgan || x.organs.includes(hOrgan) || (x.r.note || '').includes(hOrgan))
+          && (!q || [x.r.note, x.r.type, x.r.organ, x.r.label, ...(x.organs || [])].filter(Boolean).join(' ').toLowerCase().includes(q));
+        const list = all.filter((x) => pass(x));
+        const organsUsed = [...new Set([...all.flatMap((x) => x.organs), ...(organTypeList || [])])].filter((o) => all.some((x) => x.organs.includes(o) || (x.r.note || '').includes(o)));
+        const MONTHS = ['มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน', 'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม'];
+        const groups = [];
+        list.forEach((x) => {
+          const key = String(x.r.date || '').slice(0, 7) || 'ไม่ระบุวันที่';
+          let g = groups[groups.length - 1];
+          if (!g || g.key !== key) { const [y, m] = key.split('-').map(Number); g = { key, label: m ? `${MONTHS[m - 1]} ${y + (y < 2400 ? 543 : 0)}` : key, items: [] }; groups.push(g); }
+          g.items.push(x);
+        });
+        const chip = (on) => ({ background: on ? INK : 'white', color: on ? 'white' : INK, border: `1px solid ${on ? INK : BORDER}` });
+        const filtered = hType !== 'all' || hOrgan || q;
+        return (
+          <>
+            <div className="flex gap-2 mb-2">
+              <input value={hq} onChange={(e) => setHq(e.target.value)} placeholder="🔍 ค้นคำในผลตรวจ เช่น ต่อมน้ำเหลือง, ALT" className="flex-1 rounded-xl px-3 py-2.5 text-sm" style={{ border: `1px solid ${BORDER}`, background: 'white' }} />
+            </div>
+            <div className="flex gap-1.5 mb-2 overflow-x-auto pb-0.5">
+              {[['all', 'ทั้งหมด'], ['bloodTests', 'ตรวจเลือด'], ['imaging', 'Imaging'], ['organExams', 'อวัยวะ']].map(([id, l]) => (
+                <button key={id} type="button" onClick={() => setHType(id)} style={chip(hType === id)} className="rounded-full px-3 py-1.5 text-xs font-semibold whitespace-nowrap">
+                  {l} <span style={{ opacity: 0.7 }}>{all.filter((x) => (id === 'all' || x.k === id) && pass(x, true)).length}</span>
+                </button>
+              ))}
+            </div>
+            {organsUsed.length > 0 && (
+              <>
+                <p className="text-[11px] mb-1" style={{ color: SLATE }}>กรองตามอวัยวะ (แตะอีกครั้งเพื่อยกเลิก)</p>
+                <div className="flex gap-1.5 mb-2 overflow-x-auto pb-0.5">
+                  {organsUsed.map((o) => (
+                    <button key={o} type="button" onClick={() => setHOrgan(hOrgan === o ? '' : o)} style={{ background: hOrgan === o ? '#F1E6CF' : 'white', color: hOrgan === o ? '#6B4D18' : INK, border: `1px solid ${hOrgan === o ? '#C9A25E' : BORDER}` }} className="rounded-full px-2.5 py-1 text-[11px] whitespace-nowrap">{o}</button>
+                  ))}
+                </div>
+              </>
+            )}
+            <div className="flex justify-between items-center mb-1">
+              <p className="text-[11px]" style={{ color: SLATE }}>พบ {list.length} จาก {all.length} ผลตรวจ{hOrgan ? ` · ${hOrgan}` : ''}</p>
+              {filtered && <button type="button" onClick={() => { setHType('all'); setHOrgan(''); setHq(''); }} className="text-[11px] font-semibold" style={{ color: BRASS }}>ล้างตัวกรอง</button>}
+            </div>
+            {all.length === 0 && <p className="text-xs py-6 text-center" style={{ color: SLATE }}>ยังไม่มีผลตรวจ — กดแท็บ ตรวจเลือด / อวัยวะ / Imaging เพื่อบันทึกผล</p>}
+            {all.length > 0 && list.length === 0 && <p className="text-xs py-6 text-center" style={{ color: SLATE }}>ไม่พบผลตรวจตามตัวกรองนี้</p>}
+            {groups.map((g) => (
+              <div key={g.key}>
+                <div className="flex items-center gap-2 mt-3 mb-1.5">
+                  <span className="text-xs font-bold">{g.label}</span>
+                  <span className="flex-1" style={{ height: 1, background: BORDER }} />
+                  <span className="text-[10px]" style={{ color: SLATE }}>{g.items.length} รายการ</span>
+                </div>
+                {g.items.map(({ k, r }) => {
+                  const K = KIND[k];
+                  return (
+                    <SwipeToDeleteRow key={k + r.id} confirmMessage={`ลบผล${K.label}รายการนี้? ข้อมูลจะหายถาวร`} onDelete={() => K.remove(dog.id, r.id)}>
+                      <MedicalResultCard record={r} typeLabel={K.title(r) || K.label} kindPill={K} highlightOrgan={hOrgan} onEdit={() => K.setEdit(r)} onAddPhoto={(file) => onAddMedicalPhoto(dog.id, k, r.id, file)} onRemovePhoto={(pid) => onRemoveMedicalPhoto(dog.id, k, r.id, pid)} />
+                    </SwipeToDeleteRow>
+                  );
+                })}
+              </div>
+            ))}
+          </>
+        );
+      })()}
       {subTab === 'blood' && (
         <>
           <Card>
@@ -13101,17 +13214,17 @@ function DogMedicalRecordsSection({ dog, onAddBloodTest, onUpdateBloodTest, onRe
             <input type="date" value={im.date} onChange={(e) => setIm({ ...im, date: e.target.value })} className="rounded-lg px-3 py-2 text-sm w-full mb-2" style={{ border: '1px solid #E7EAF0' }} />
             <textarea value={im.note} onChange={(e) => setIm({ ...im, note: e.target.value })} placeholder="สรุป / Impression (ท้ายใบรายงาน)" className="rounded-lg px-3 py-2 text-sm w-full mb-2" style={{ border: '1px solid #E7EAF0' }} rows={3} />
             <OrganTagPicker list={organTypeList} value={im.relatedOrgans} onChange={(v) => setIm({ ...im, relatedOrgans: v })} label="แปะป้ายอวัยวะที่อยู่ในใบนี้ (ตับ ไต ม้าม ฯลฯ — ไว้ค้นหา)" />
-            <button onClick={async () => {
-              const organs = [];
-              if (imScan.scannedFile && imScan.attach) {
-                const photo = await onUploadRecordPhoto(dog.id, 'imaging', imScan.scannedFile);
-                onAddImagingWithOrgans(dog.id, { ...im, organs: im.relatedOrgans || [], photos: [photo] }, organs, {});
-              } else {
-                onAddImagingWithOrgans(dog.id, { ...im, organs: im.relatedOrgans || [] }, organs, {});
-              }
-              setIm({ ...im, note: '', relatedOrgans: [], organNotes: {} });
-              imScan.setScannedFile(null);
-            }} style={{ background: INK }} className="w-full text-white rounded-lg py-2 text-sm">บันทึกผล Imaging</button>
+            <button disabled={imScan.saving} onClick={async () => {
+              if (imScan.saving) return;
+              imScan.setSaving(true);
+              try {
+                const organs = [];
+                const photos = await uploadFormPhotos('imaging', imScan);
+                onAddImagingWithOrgans(dog.id, { ...im, organs: im.relatedOrgans || [], ...(photos.length ? { photos } : {}) }, organs, {});
+                setIm({ ...im, note: '', relatedOrgans: [], organNotes: {} });
+                imScan.setScannedFile(null); imScan.setPlainFiles([]);
+              } finally { imScan.setSaving(false); }
+            }} style={{ background: INK, opacity: imScan.saving ? 0.7 : 1 }} className="w-full text-white rounded-lg py-2 text-sm">{imScan.saving ? 'กำลังบันทึก...' : 'บันทึกผล Imaging'}</button>
           </Card>
           {[...(dog.imaging || [])].map((r) => (
             <SwipeToDeleteRow key={r.id} confirmMessage="ลบผล Imaging รายการนี้? ข้อมูลจะหายถาวร" onDelete={() => onRemoveImaging(dog.id, r.id)}>
