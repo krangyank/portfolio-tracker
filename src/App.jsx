@@ -3430,11 +3430,11 @@ async function fetchOriginalPhotoBlobs(dog, visit) {
     (rec && rec.photos || []).forEach((ph) => ph && ph.url && urls.push(ph.url));
   });
   const uniq = [...new Set(urls)].slice(0, 10);
-  const out = [];
-  for (const u of uniq) {
-    try { const res = await fetch(u); if (res.ok) out.push(await res.blob()); } catch (e) { console.error('fetch original photo failed', e); }
-  }
-  return out;
+  // โหลดพร้อมกันทุกใบ (เดิมทีละใบ ช้า)
+  const out = await Promise.all(uniq.map(async (u) => {
+    try { const res = await fetch(u); return res.ok ? await res.blob() : null; } catch (e) { console.error('fetch original photo failed', e); return null; }
+  }));
+  return out.filter(Boolean);
 }
 // แชร์การ์ดรูปที่สร้างไว้ทั้งหมด (ไฟล์ PNG ในเครื่อง — รับได้หลายใบ) — คัดลอกข้อความเต็มใส่คลิปบอร์ดคู่กันไว้เผื่อแอปปลายทางไม่แปะข้อความมาด้วยตอนแชร์รูป
 async function shareVisitCards(cardBlobs, text) {
@@ -3498,6 +3498,20 @@ function LineSendSheet({ title, options, groupTo, groupLabel, getText, getFiles,
   const [newName, setNewName] = useState('');
   const [newTo, setNewTo] = useState('');
   const [sending, setSending] = useState(false);
+  // โหลดรูปเตรียมไว้ล่วงหน้าทันทีที่เลือก "เลือกแชทเอง" + ติ๊กแนบรูป — ตอนกดปุ่มจะเรียกเมนูแชร์ได้ทันที
+  // (เดิมโหลดรูปหลังกดปุ่ม กว่าจะเรียก navigator.share เกินเวลาที่มือถืออนุญาต → error "Must be handling a user gesture")
+  const wantFiles = dest === 'share' && !!getFiles && !!opts.photos;
+  const [prep, setPrep] = useState({ files: [], loading: false });
+  const getFilesRef = useRef(getFiles); getFilesRef.current = getFiles;
+  useEffect(() => {
+    if (!wantFiles) return undefined;
+    let alive = true;
+    setPrep({ files: [], loading: true });
+    Promise.resolve().then(() => getFilesRef.current(opts))
+      .then((f) => { if (alive) setPrep({ files: (f || []).filter(Boolean), loading: false }); })
+      .catch((e) => { console.error('prefetch share files failed', e); if (alive) setPrep({ files: [], loading: false }); });
+    return () => { alive = false; };
+  }, [wantFiles]);
   function addRecipient() {
     if (!newName.trim() || !newTo.trim()) return;
     const r = { id: uid(), name: newName.trim(), to: newTo.trim() };
@@ -3509,11 +3523,11 @@ function LineSendSheet({ title, options, groupTo, groupLabel, getText, getFiles,
     try {
       if (dest === 'share') {
         const text = getText(opts);
-        let files = [];
-        if (getFiles && opts.photos) { try { files = await getFiles(opts); } catch (e) { console.error(e); } }
+        // ห้าม await อะไรก่อน navigator.share — ใช้รูปที่โหลดเตรียมไว้แล้ว และคัดลอกข้อความแบบไม่รอ
+        const files = wantFiles ? prep.files : [];
+        navigator.clipboard.writeText(text).catch(() => { /* ignore */ });
         if (files.length > 0 && navigator.share && navigator.canShare && navigator.canShare({ files })) {
           // LINE มักรับได้อย่างใดอย่างหนึ่ง (รูป หรือ ข้อความ) จึงแชร์รูปไปก่อน แล้วคัดลอกข้อความไว้ให้กดวางต่อ
-          try { await navigator.clipboard.writeText(text); } catch (e) { /* ignore */ }
           try { await navigator.share({ files, text }); }
           catch (e) { if (e && e.name === 'AbortError') { setSending(false); return; } setShareNote('แชร์รูปไม่สำเร็จ: ' + (e.message || e) + ' — ลองกดอีกครั้ง'); setSending(false); return; }
         } else {
@@ -3563,9 +3577,9 @@ function LineSendSheet({ title, options, groupTo, groupLabel, getText, getFiles,
             <div className="flex gap-2"><button onClick={addRecipient} style={{ background: INK }} className="text-white text-xs rounded-lg px-3 py-1.5">บันทึกผู้รับ</button><button onClick={() => setAdding(false)} className="text-xs" style={{ color: SLATE }}>ยกเลิก</button></div>
           </div>
         ) : <button onClick={() => setAdding(true)} className="text-xs mt-1" style={{ color: BRASS }}>+ เพิ่มผู้รับ LINE (ผ่าน OA)</button>}
-        {dest === 'share' && getFiles && opts.photos && <p className="text-[11px] mt-2" style={{ color: SLATE }}>📎 จะแชร์รูปไปให้ก่อน และคัดลอกข้อความสรุปไว้ให้แล้ว — กดวางในช่องแชทต่อได้เลย</p>}
+        {wantFiles && <p className="text-[11px] mt-2" style={{ color: SLATE }}>{prep.loading ? '⏳ กำลังเตรียมรูป…' : prep.files.length > 0 ? `📎 รูปพร้อมแล้ว ${prep.files.length} ใบ — จะแชร์รูปไปให้ก่อน และคัดลอกข้อความสรุปไว้ให้ กดวางในช่องแชทต่อได้เลย` : '⚠️ โหลดรูปไม่ได้ จะส่งเฉพาะข้อความ'}</p>}
         {shareNote && <p className="text-[11px] mt-1" style={{ color: BAD }}>{shareNote}</p>}
-        <button onClick={doSend} disabled={sending} style={{ background: '#06C755', opacity: sending ? 0.7 : 1 }} className="w-full text-white text-sm font-bold rounded-lg py-3 mt-4">{sending ? 'กำลังส่ง...' : dest === 'share' ? 'เปิดหน้าเลือกแชท LINE' : 'ส่งเลย'}</button>
+        <button onClick={doSend} disabled={sending || (wantFiles && prep.loading)} style={{ background: '#06C755', opacity: sending || (wantFiles && prep.loading) ? 0.7 : 1 }} className="w-full text-white text-sm font-bold rounded-lg py-3 mt-4">{sending ? 'กำลังส่ง...' : wantFiles && prep.loading ? 'กำลังเตรียมรูป…' : dest === 'share' ? 'เปิดหน้าเลือกแชท LINE' : 'ส่งเลย'}</button>
       </div>
     </div>
   );
@@ -6788,7 +6802,7 @@ function SavingsTab({ accounts, properties, contributions, onAdd, onRemove, onUp
           </div>
         </div>
       )}
-      <p className="text-[10px] mt-1" style={{ color: SLATE }}>เวอร์ชันแอป: 30 พ.ย. 23:30 (v-sells1)</p>
+      <p className="text-[10px] mt-1" style={{ color: SLATE }}>เวอร์ชันแอป: 3 ธ.ค. 20:30 (v-lineshare2)</p>
       <div className="flex gap-2 mb-2 mt-1">
         <div className="flex-1 flex items-center gap-2 rounded-xl px-3 py-2" style={{ background: 'white', border: `1px solid ${BORDER}` }}>
           <Search size={14} color={SLATE} />
