@@ -702,6 +702,21 @@ class ErrorBoundary extends React.Component {
   }
 }
 
+// ช่องพิมพ์หลายบรรทัด (textarea) ทุกช่องในแอป: ยืดความสูงตามข้อความอัตโนมัติ เห็นข้อความทั้งหมดโดยไม่ต้องเลื่อนในกล่องเล็กๆ
+// (สูงสุด 70% ของจอ เกินนั้นค่อยเลื่อนในกล่อง) — Chrome รุ่นใหม่ใช้ CSS field-sizing ได้เลย, รุ่นเก่าใช้ JS วัดความสูงแทน
+if (typeof document !== 'undefined' && !window.__autoGrowTextarea) {
+  window.__autoGrowTextarea = true;
+  const st = document.createElement('style');
+  st.textContent = 'textarea{field-sizing:content;min-height:4.5em;max-height:70vh;overflow-y:auto;line-height:1.6;resize:vertical}';
+  document.head.appendChild(st);
+  if (!(window.CSS && CSS.supports && CSS.supports('field-sizing', 'content'))) {
+    const fit = (el) => { el.style.height = 'auto'; el.style.height = Math.min(el.scrollHeight + 2, window.innerHeight * 0.7) + 'px'; };
+    const onEv = (e) => { if (e.target && e.target.tagName === 'TEXTAREA') fit(e.target); };
+    document.addEventListener('input', onEv, true);
+    document.addEventListener('focusin', onEv, true);
+  }
+}
+
 export default function App() {
   return <ErrorBoundary><AuthGate>{(user) => <Tracker user={user} />}</AuthGate></ErrorBoundary>;
 }function Tracker({ user }) {
@@ -6802,7 +6817,7 @@ function SavingsTab({ accounts, properties, contributions, onAdd, onRemove, onUp
           </div>
         </div>
       )}
-      <p className="text-[10px] mt-1" style={{ color: SLATE }}>เวอร์ชันแอป: 3 ธ.ค. 20:30 (v-lineshare2)</p>
+      <p className="text-[10px] mt-1" style={{ color: SLATE }}>เวอร์ชันแอป: 3 ธ.ค. 20:30 (v-textgrow1)</p>
       <div className="flex gap-2 mb-2 mt-1">
         <div className="flex-1 flex items-center gap-2 rounded-xl px-3 py-2" style={{ background: 'white', border: `1px solid ${BORDER}` }}>
           <Search size={14} color={SLATE} />
