@@ -13,6 +13,7 @@
 
 import { initializeApp, cert, getApps } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
+import { sendWebPush } from './_webpush.js';
 
 const TOMMY_PATH = ['users', '7XDNF2jiEVOXXxtnt5tVvUoSgKV2', 'data', 'portfolio'];
 // UID ของภรรยา (Tunn0202@gmail.com) — ตามที่บันทึกไว้จากการทดสอบ LINE webhook ก่อนหน้านี้
@@ -198,11 +199,13 @@ export default async function handler(req, res) {
     await sharedRef.set({ remindersSent: nextSharedRemindersSent }, { merge: true });
 
     // ---------- เอกสารส่วนตัว (บัตรเครดิต + ประกัน ของ Tommy และภรรยา) ----------
+    const pushTargets = []; // เครื่องที่เปิดรับแจ้งเตือนบนหน้าจอมือถือ (เก็บใน state.pushSubs ของแต่ละคน)
     for (const personalPath of [TOMMY_PATH, WIFE_PATH]) {
       const ref = docRefFromPath(db, personalPath);
       const snap = await ref.get();
       if (!snap.exists) continue;
       const state = snap.data();
+      (state.pushSubs || []).filter((s) => s && s.endpoint && s.keys && s.enabled !== false).forEach((s) => pushTargets.push({ ref, sub: s }));
       const remindersSent = state.remindersSent || {};
       let nextRemindersSent = { ...remindersSent };
 
@@ -231,7 +234,32 @@ export default async function handler(req, res) {
       totalSent += lines.length;
     }
 
-    res.status(200).json({ ok: true, totalReminders: totalSent });
+    // ---------- แจ้งเตือนบนหน้าจอมือถือ (Web Push) — ส่งรายการเดียวกับ LINE ทุกกลุ่ม ----------
+    const allLines = Object.values(messagesByGroup).flat();
+    let pushSent = 0;
+    const goneByRef = new Map();
+    if (allLines.length > 0 && pushTargets.length > 0) {
+      const urgent = allLines.filter((l) => l.startsWith('🔴')).length;
+      const payload = {
+        title: `🔔 เป๋าตุง: ${allLines.length} เรื่องใกล้ถึงกำหนด${urgent ? ` (เลยกำหนด ${urgent})` : ''}`,
+        body: allLines.slice(0, 6).join('\n') + (allLines.length > 6 ? `\n…และอีก ${allLines.length - 6} เรื่อง` : ''),
+        url: '/',
+        tag: `reminders-${todayStr}`,
+      };
+      for (const t of pushTargets) {
+        const r = await sendWebPush(t.sub, payload);
+        if (r.ok) pushSent++;
+        else if (r.gone) { const k = t.ref.path; if (!goneByRef.has(k)) goneByRef.set(k, { ref: t.ref, endpoints: [] }); goneByRef.get(k).endpoints.push(t.sub.endpoint); }
+      }
+      // เครื่องที่ยกเลิกรับไปแล้ว (ลบแอป/ล้างข้อมูล) → เอาออกจากรายการ
+      for (const { ref, endpoints } of goneByRef.values()) {
+        const snap = await ref.get();
+        const subs = (snap.data() || {}).pushSubs || [];
+        await ref.set({ pushSubs: subs.filter((s) => !endpoints.includes(s.endpoint)) }, { merge: true });
+      }
+    }
+
+    res.status(200).json({ ok: true, totalReminders: totalSent, pushDevices: pushTargets.length, pushSent });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
