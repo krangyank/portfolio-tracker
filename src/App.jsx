@@ -2485,7 +2485,7 @@ export default function App() {
   }
   function removeMedication(dogId, medId) {
     const d = dogs.find((x) => x.id === dogId);
-    updateDog(dogId, { medications: (d.medications || []).filter((m) => m.id !== medId) });
+    updateDog(dogId, removeMedPatch(d, medId));
   }
   function logFleaTick(dogId, entry) {
     const d = dogs.find((x) => x.id === dogId);
@@ -6967,7 +6967,7 @@ function SavingsTab({ accounts, properties, contributions, onAdd, onRemove, onUp
           </div>
         </div>
       )}
-      <p className="text-[10px] mt-1" style={{ color: SLATE }}>เวอร์ชันแอป: 8 ธ.ค. 19:30 (v-push1)</p>
+      <p className="text-[10px] mt-1" style={{ color: SLATE }}>เวอร์ชันแอป: 8 ธ.ค. 20:00 (v-wtmed1)</p>
       <div className="flex gap-2 mb-2 mt-1">
         <div className="flex-1 flex items-center gap-2 rounded-xl px-3 py-2" style={{ background: 'white', border: `1px solid ${BORDER}` }}>
           <Search size={14} color={SLATE} />
@@ -10765,7 +10765,8 @@ function DogWeightSection({ dog, onAddWeight, onRemoveWeight, onUpdateWeight, ho
         <label className="text-xs" style={{ color: SLATE }}>วันที่</label>
         <input type="date" value={date} onChange={(e) => setDate(e.target.value)} className="rounded-lg px-3 py-2 text-sm w-full mt-1 mb-3" style={{ border: '1px solid #E7EAF0' }} />
         <label className="text-xs" style={{ color: SLATE }}>หรือกรอกน้ำหนักเอง (กก.)</label>
-        <NumInput value={weight} onChange={setWeight} className="rounded-lg px-3 py-2 text-sm w-full mt-1 mb-3" style={{ border: '1px solid #E7EAF0' }} />
+        <NumInput value={weight} onChange={setWeight} className="rounded-lg px-3 py-2 text-sm w-full mt-1" style={{ border: '1px solid #E7EAF0' }} />
+        <div className="mb-3"><WeightHistoryHint weights={dog.weights} value={weight} /></div>
         <label className="text-xs" style={{ color: SLATE }}>สถานที่ชั่ง (โรงพยาบาล)</label>
         <select value={hList.includes(location) ? location : (location ? '__custom__' : '')} onChange={(e) => { if (e.target.value === '__new__') setLocation(''); else setLocation(e.target.value); }} className="rounded-lg px-3 py-2 text-sm w-full mt-1 mb-1" style={{ border: '1px solid #E7EAF0' }}>
           <option value="">— ไม่ระบุ —</option>
@@ -10920,7 +10921,7 @@ function DogMedicationSection({ dog, onAddMedication, onUpdateMedication, onRemo
         )}
         {['name:ชื่อยา', 'strength:ความแรง', 'form:รูปแบบยา', 'dose:ขนาดยา/จำนวน', 'usage:วิธีใช้', 'timing:เวลาใช้ (ก่อน/หลังอาหาร)', 'startReason:เหตุผลที่เริ่ม'].map((f) => {
           const [k, l] = f.split(':');
-          return <div key={k} className="mb-2"><label className="text-[10px]" style={{ color: SLATE }}>{l}</label><input value={form[k]} onChange={(e) => setForm({ ...form, [k]: e.target.value })} className="rounded-lg px-3 py-1.5 text-sm w-full mt-1" style={{ border: '1px solid #E7EAF0' }} /></div>;
+          return <div key={k} className="mb-2"><label className="text-[10px]" style={{ color: SLATE }}>{l}</label><input value={form[k]} onChange={(e) => setForm({ ...form, [k]: e.target.value })} className="rounded-lg px-3 py-1.5 text-sm w-full mt-1" style={{ border: '1px solid #E7EAF0' }} />{k === 'name' && <DuplicateMedWarning meds={dog.medications} name={form.name} />}</div>;
         })}
         <div className="mb-2"><label className="text-[10px]" style={{ color: SLATE }}>โรงพยาบาล</label><MemoTextField list={hospitalList} value={form.hospital} onChange={(v) => setForm({ ...form, hospital: v })} onAddToList={onAddHospital} placeholder="ชื่อโรงพยาบาล" className="rounded-lg px-3 py-1.5 text-sm w-full mt-1" style={{ border: '1px solid #E7EAF0' }} /></div>
         <div className="mb-2"><label className="text-[10px]" style={{ color: SLATE }}>หมอผู้สั่ง</label><MemoTextField list={doctorList} value={form.doctor} onChange={(v) => setForm({ ...form, doctor: v })} onAddToList={onAddDoctor} placeholder="ชื่อสัตวแพทย์" className="rounded-lg px-3 py-1.5 text-sm w-full mt-1" style={{ border: '1px solid #E7EAF0' }} /></div>
@@ -11835,8 +11836,77 @@ function MedChangeLog({ med }) {
     </div>
   );
 }
+function MaybeSwipeDelete({ enabled, children, ...rest }) { return enabled ? <SwipeToDeleteRow {...rest}>{children}</SwipeToDeleteRow> : children; }
+
+// ===== ประวัติน้ำหนักคร่าวๆ ใต้ช่องกรอกน้ำหนัก: ล่าสุด + ส่วนต่างจากค่าที่กำลังพิมพ์ + กราฟเส้นเล็ก =====
+function WeightHistoryHint({ weights, value, beforeDate }) {
+  const list = [...(weights || [])].filter((w) => Number(w.weight) > 0 && w.date && (!beforeDate || w.date <= beforeDate))
+    .sort((a, b) => `${b.date} ${b.time || ''}`.localeCompare(`${a.date} ${a.time || ''}`));
+  if (list.length === 0) return <p className="text-[10px] mt-1.5" style={{ color: SLATE }}>ยังไม่มีประวัติน้ำหนัก — ครั้งนี้จะเป็นครั้งแรก</p>;
+  const last = list[0];
+  const v = Number(value || 0);
+  const diff = v > 0 ? v - Number(last.weight) : null;
+  const pct = diff !== null && Number(last.weight) > 0 ? (diff / Number(last.weight)) * 100 : null;
+  const recent = list.slice(0, 6).reverse();
+  const pts = [...recent.map((w) => Number(w.weight)), ...(v > 0 ? [v] : [])];
+  const min = Math.min(...pts), max = Math.max(...pts), span = max - min || 1;
+  const W = 120, H = 30, n = pts.length;
+  const xy = pts.map((y, i) => [n === 1 ? W / 2 : (i * (W - 6)) / (n - 1) + 3, H - 4 - ((y - min) / span) * (H - 8)]);
+  const big = pct !== null && Math.abs(pct) >= 10;
+  return (
+    <div className="mt-2 rounded-lg px-2.5 py-2" style={{ background: PAPER_DIM }}>
+      <div className="flex items-center justify-between gap-2">
+        <div className="min-w-0">
+          <p className="text-[11px]" style={{ color: INK }}>ครั้งล่าสุด <b className="tabular-nums">{Number(last.weight)} กก.</b> <span style={{ color: SLATE }}>· {formatDateDMY(last.date)}</span></p>
+          {diff !== null && Math.abs(diff) >= 0.005 && (
+            <p className="text-[11px] font-semibold tabular-nums" style={{ color: big ? BAD : diff > 0 ? WARN : GOOD }}>
+              ครั้งนี้ {diff > 0 ? '+' : '−'}{Math.abs(diff).toFixed(2).replace(/\.?0+$/, '')} กก. ({diff > 0 ? '+' : '−'}{Math.abs(pct).toFixed(1)}%){big ? ' — ต่างมาก ตรวจตัวเลขอีกที' : ''}
+            </p>
+          )}
+          {diff !== null && Math.abs(diff) < 0.005 && <p className="text-[11px]" style={{ color: SLATE }}>เท่ากับครั้งล่าสุด</p>}
+        </div>
+        {n >= 2 && (
+          <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} aria-hidden="true" style={{ flexShrink: 0 }}>
+            <polyline points={xy.map((p) => p.join(',')).join(' ')} fill="none" stroke={BRASS} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
+            {xy.map((p, i) => <circle key={i} cx={p[0]} cy={p[1]} r={i === n - 1 && v > 0 ? 3.5 : 2.2} fill={i === n - 1 && v > 0 ? INK : BRASS} />)}
+          </svg>
+        )}
+      </div>
+      {list.length > 1 && (
+        <p className="text-[10px] mt-1 tabular-nums" style={{ color: SLATE }}>
+          ก่อนหน้า: {list.slice(1, 5).map((w) => `${Number(w.weight)} (${formatDateDMY(w.date).slice(0, 5)})`).join(' · ')}
+        </p>
+      )}
+    </div>
+  );
+}
+
+// ===== เตือนตอนกรอกชื่อยาที่ซ้ำกับยาที่ใช้อยู่ (กันกรอกซ้ำ) =====
+function medNameKey(n) { return String(n || '').toLowerCase().replace(/\(.*?\)/g, '').replace(/[^a-z0-9ก-๙]/g, ''); }
+function findDuplicateActiveMed(meds, name) {
+  const k = medNameKey(name);
+  if (k.length < 3) return null;
+  return (meds || []).find((m) => !m.stopDate && (medNameKey(m.name).startsWith(k) || k.startsWith(medNameKey(m.name))) && medNameKey(m.name).length >= 3) || null;
+}
+function DuplicateMedWarning({ meds, name }) {
+  const dup = findDuplicateActiveMed(meds, name);
+  if (!dup) return null;
+  return (
+    <p className="text-[11px] mt-1 mb-1 rounded-lg px-2 py-1" style={{ background: '#FCEBD5', color: '#8A4B0B' }}>
+      ⚠️ มี "{dup.name}{dup.strength ? ' ' + dup.strength : ''}" ใช้อยู่แล้ว{dup.startDate ? ` (เริ่ม ${formatDateDMY(dup.startDate)})` : ''} — ถ้าแค่เปลี่ยนขนาด/วิธีกิน ให้กด "✎ ปรับยา" ที่ตัวเดิมแทน
+    </p>
+  );
+}
+// ลบยาออกถาวร + เอาออกจากการไปหาหมอที่ผูกไว้
+function removeMedPatch(dog, medId) {
+  return {
+    medications: (dog.medications || []).filter((m) => m.id !== medId),
+    vetVisits: (dog.vetVisits || []).map((v) => ((v.linkedRecords || []).some((lr) => lr.type === 'medications' && lr.id === medId) ? { ...v, linkedRecords: v.linkedRecords.filter((lr) => !(lr.type === 'medications' && lr.id === medId)) } : v)),
+  };
+}
+
 // แผงยาที่กินอยู่ตอนนี้ — ปรับยา/หยุดยาได้ในที่เดียว มีบันทึกการเปลี่ยนแปลง
-function ActiveMedsPanel({ meds, onStop, onChange, stopDateDefault }) {
+function ActiveMedsPanel({ meds, onStop, onChange, onDelete, stopDateDefault }) {
   const [stopId, setStopId] = useState(null);
   const [editId, setEditId] = useState(null);
   const [ed, setEd] = useState({});
@@ -11848,10 +11918,12 @@ function ActiveMedsPanel({ meds, onStop, onChange, stopDateDefault }) {
       <div className="flex items-center gap-2 mb-2">
         <span style={{ width: 8, height: 8, borderRadius: 99, background: GOOD, boxShadow: '0 0 0 3px #DDF3E6' }} />
         <p className="text-xs font-bold" style={{ color: GOOD }}>ยาที่ใช้อยู่ตอนนี้ ({meds.length})</p>
+        {onDelete && meds.length > 0 && <span className="text-[10px] ml-auto" style={{ color: SLATE }}>กรอกซ้ำ/ผิด? ปัดซ้ายเพื่อลบ</span>}
       </div>
       {meds.length === 0 && <p className="text-[11px]" style={{ color: SLATE }}>ตอนนี้ไม่มียาที่ใช้อยู่</p>}
       {meds.map((m) => (
-        <div key={m.id} style={{ background: 'white', border: `1px solid ${BORDER}`, borderRadius: 12 }} className="p-2.5 mb-2 last:mb-0">
+        <MaybeSwipeDelete key={m.id} enabled={!!onDelete && editId !== m.id && stopId !== m.id} confirmMessage={`ลบ "${m.name}${m.strength ? ' ' + m.strength : ''}" ออกถาวร? (ใช้กรณีกรอกซ้ำ/กรอกผิด — ถ้าเลิกใช้ยาจริงให้กด "หยุดยา" แทน จะได้เก็บเป็นประวัติ)`} onDelete={() => onDelete(m.id)}>
+        <div style={{ background: 'white', border: `1px solid ${BORDER}`, borderRadius: 12 }} className="p-2.5 mb-2 last:mb-0">
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
               <p className="text-[13px] font-bold" style={{ color: INK }}>💊 {m.name}{m.strength ? ` ${m.strength}` : ''}</p>
@@ -11886,6 +11958,7 @@ function ActiveMedsPanel({ meds, onStop, onChange, stopDateDefault }) {
           )}
           {stopId === m.id && <StopMedForm med={m} defaultDate={today} onCancel={() => setStopId(null)} onConfirm={(d) => { onStop(m.id, d); setStopId(null); }} />}
         </div>
+        </MaybeSwipeDelete>
       ))}
     </div>
   );
@@ -12260,6 +12333,7 @@ function DogVetVisitsSection({ accounts, dog, hospitalList, onAddHospital, docto
                   </select>
                 </div>
               </div>
+              <WeightHistoryHint weights={dog.weights} value={sectionData.weight?.weight} />
               <SectionPhotoAttach sectionKey="weight" />
             </div>
           )}
@@ -12267,7 +12341,7 @@ function DogVetVisitsSection({ accounts, dog, hospitalList, onAddHospital, docto
           {activeSections.includes('medication') && (
             <div style={{ border: `1px solid ${BORDER}`, borderRadius: 14 }} className="p-3 mb-3">
               <div className="flex justify-between items-center mb-2"><span className="text-xs font-bold" style={{ color: BRASS }}>💊 ยา/ปรับยา</span><button onClick={() => toggleSection('medication')} className="text-[11px]" style={{ color: SLATE }}>ลบส่วนนี้ ✕</button></div>
-              <ActiveMedsPanel meds={(dog.medications || []).filter((m) => !m.stopDate)} stopDateDefault={form.date} onStop={(id, d) => onUpdateDog(dog.id, { medications: (dog.medications || []).map((x) => (x.id === id ? { ...x, ...d } : x)) })} onChange={(id, patch) => onUpdateDog(dog.id, { medications: (dog.medications || []).map((x) => (x.id === id ? { ...x, ...patch } : x)) })} />
+              <ActiveMedsPanel onDelete={(id) => onUpdateDog(dog.id, removeMedPatch(dog, id))} meds={(dog.medications || []).filter((m) => !m.stopDate)} stopDateDefault={form.date} onStop={(id, d) => onUpdateDog(dog.id, { medications: (dog.medications || []).map((x) => (x.id === id ? { ...x, ...d } : x)) })} onChange={(id, patch) => onUpdateDog(dog.id, { medications: (dog.medications || []).map((x) => (x.id === id ? { ...x, ...patch } : x)) })} />
               {(sectionData.medication || []).map((row, idx) => (
                 <div key={idx} style={{ borderTop: idx > 0 ? `1px dashed ${BORDER}` : 'none' }} className="pt-2 mt-2 first:pt-0 first:mt-0">
                   <div className="flex justify-between items-center mb-1"><p className="text-[11px] font-semibold" style={{ color: SLATE }}>ยาตัวที่ {idx + 1}</p>{(sectionData.medication || []).length > 1 && <button onClick={() => removeRowFromSection('medication', idx)} className="text-[11px]" style={{ color: BAD }}>ลบ</button>}</div>
@@ -12277,6 +12351,7 @@ function DogVetVisitsSection({ accounts, dog, hospitalList, onAddHospital, docto
                       {(medicationList || []).map((p, pi) => <option key={pi} value={pi}>{p.name}{p.strength ? ` ${p.strength}` : ''}</option>)}
                     </select>
                   )}
+                  <DuplicateMedWarning meds={dog.medications} name={row.name} />
                   <input value={row.name} onChange={(e) => updateRowInSection('medication', idx, { name: e.target.value })} placeholder="ชื่อยา" className="rounded-lg px-2 py-1.5 text-sm w-full mb-1" style={{ border: '1px solid #E7EAF0' }} />
                   <div className="grid grid-cols-2 gap-2">
                     <input value={row.dose} onChange={(e) => updateRowInSection('medication', idx, { dose: e.target.value })} placeholder="ขนาดยา/จำนวน" className="rounded-lg px-2 py-1.5 text-sm w-full" style={{ border: '1px solid #E7EAF0' }} />
@@ -12902,12 +12977,13 @@ function VetVisitDetail({ accounts, dog, visit, hospitalList, onAddHospital, doc
               <div style={{ border: `1px solid ${BORDER}` }} className="rounded-xl p-2.5 mb-2">
                 <p className="text-[11px] font-bold mb-1.5" style={{ color: BRASS }}>⚖️ น้ำหนัก</p>
                 <NumInput value={procData.weight?.weight} onChange={(v) => updateProcSingle('weight', { weight: v })} placeholder="น้ำหนัก (กก.)" className="rounded-lg px-2 py-1.5 text-sm w-full" style={{ border: '1px solid #E7EAF0' }} />
+                <WeightHistoryHint weights={dog.weights} value={procData.weight?.weight} />
               </div>
             )}
             {procSections.includes('medication') && (
               <div style={{ border: `1px solid ${BORDER}` }} className="rounded-xl p-2.5 mb-2">
                 <p className="text-[11px] font-bold mb-1.5" style={{ color: BRASS }}>💊 ยา</p>
-                <ActiveMedsPanel meds={(dog.medications || []).filter((m) => !m.stopDate)} stopDateDefault={visit.date} onStop={(id, d) => onUpdateDog(dog.id, { medications: (dog.medications || []).map((x) => (x.id === id ? { ...x, ...d } : x)) })} onChange={(id, patch) => onUpdateDog(dog.id, { medications: (dog.medications || []).map((x) => (x.id === id ? { ...x, ...patch } : x)) })} />
+                <ActiveMedsPanel onDelete={(id) => onUpdateDog(dog.id, removeMedPatch(dog, id))} meds={(dog.medications || []).filter((m) => !m.stopDate)} stopDateDefault={visit.date} onStop={(id, d) => onUpdateDog(dog.id, { medications: (dog.medications || []).map((x) => (x.id === id ? { ...x, ...d } : x)) })} onChange={(id, patch) => onUpdateDog(dog.id, { medications: (dog.medications || []).map((x) => (x.id === id ? { ...x, ...patch } : x)) })} />
                 {(procData.medication || []).map((row, idx) => (
                   <div key={idx} style={{ borderTop: idx > 0 ? `1px dashed ${BORDER}` : 'none' }} className="pt-2 mt-2 first:pt-0 first:mt-0">
                     {(medicationList || []).length > 0 && (
@@ -12916,6 +12992,7 @@ function VetVisitDetail({ accounts, dog, visit, hospitalList, onAddHospital, doc
                         {(medicationList || []).map((p, pi) => <option key={pi} value={pi}>{p.name}{p.strength ? ` ${p.strength}` : ''}</option>)}
                       </select>
                     )}
+                    <DuplicateMedWarning meds={dog.medications} name={row.name} />
                     <input value={row.name} onChange={(e) => updateProcRow('medication', idx, { name: e.target.value })} placeholder="ชื่อยา" className="rounded-lg px-2 py-1.5 text-sm w-full mb-1" style={{ border: '1px solid #E7EAF0' }} />
                     <div className="grid grid-cols-2 gap-2 mb-1">
                       <input value={row.dose} onChange={(e) => updateProcRow('medication', idx, { dose: e.target.value })} placeholder="ขนาดยา (เช่น 5 มก.)" className="rounded-lg px-2 py-1.5 text-sm w-full" style={{ border: '1px solid #E7EAF0' }} />
