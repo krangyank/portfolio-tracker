@@ -569,6 +569,57 @@ async function deleteCalendarEvent(accessToken, eventId) {
 
 function holdingMarketValueTHB(h) { const fx = h.currency === 'USD' ? Number(h.currentFx || 0) : 1; return Number(h.shares || 0) * Number(h.currentPrice || 0) * fx; }
 function holdingCostBasisTHB(h) { const fx = h.currency === 'USD' ? Number(h.purchaseFx || 0) : 1; return Number(h.shares || 0) * Number(h.avgCost || 0) * fx; }
+// ผูกเงินเข้ากับกองทุน/หุ้นปลายทาง: คำนวณหน่วยที่ซื้อได้แล้วคืน holdings ใหม่ของบัญชี + ข้อมูลที่ต้องเก็บในรายการเงินเข้า (pure — ไม่ persist เอง)
+function applyContributionBuy(acc, entry) {
+  let entryOut = { ...entry };
+  delete entryOut.newHoldingName;
+  if (!(entry.accountId && (entry.holdingId || entry.newHoldingName) && entry.source !== 'personal_withdraw' && Number(entry.amount) > 0)) return null;
+  if (acc && Array.isArray(acc.holdings)) {
+        const cur = acc.category === 'dime' ? 'USD' : 'THB';
+        let holdings = acc.holdings;
+        let hid = entry.holdingId;
+        if (!hid && entry.newHoldingName) {
+          hid = uid();
+          holdings = [...holdings, { id: hid, symbol: entry.newHoldingName, name: entry.newHoldingName, shares: 0, avgCost: 0, currency: cur, purchaseFx: cur === 'USD' ? 36 : 1, currentPrice: 0, currentFx: cur === 'USD' ? 36 : 1, lastUpdated: '', purchaseDate: '', dividends: [], sells: [], buys: [] }];
+        }
+        const h = holdings.find((x) => x.id === hid);
+        if (h) {
+          const amountTHB = Number(entry.amount);
+          const fx = cur === 'USD' ? Number(h.currentFx || h.purchaseFx || 36) : 1;
+          const amountForeign = cur === 'USD' ? (Number(entry.usdAmount) > 0 ? Number(entry.usdAmount) : amountTHB / fx) : amountTHB;
+          const price = Number(h.currentPrice || h.avgCost || 0);
+          const label = h.symbol || h.name || '';
+          if (price > 0) {
+            const eShares = amountForeign / price;
+            const oldShares = Number(h.shares || 0), oldAvg = Number(h.avgCost || 0);
+            const newShares = oldShares + eShares;
+            const newAvg = newShares > 0 ? (oldShares * oldAvg + eShares * price) / newShares : oldAvg;
+            const buyId = uid();
+            const patch = { shares: newShares, avgCost: newAvg, purchaseDate: h.purchaseDate || entry.date, lastUpdated: new Date().toISOString().slice(0, 10), buys: [{ id: buyId, date: entry.date, shares: eShares, price, amount: amountTHB }, ...(h.buys || [])] };
+            if (cur === 'USD') { const oldTHB = holdingCostBasisTHB(h); const newCostF = newShares * newAvg; patch.purchaseFx = newCostF > 0 ? (oldTHB + amountTHB) / newCostF : h.purchaseFx; }
+            holdings = holdings.map((x) => (x.id === hid ? { ...x, ...patch } : x));
+            entryOut = { ...entryOut, holdingId: hid, holdingLabel: label, buyId };
+          } else {
+            entryOut = { ...entryOut, holdingId: hid, holdingLabel: label, buyPending: true };
+          }
+          return { holdings, entryOut };
+        }
+      }
+  return null;
+}
+// ย้อนรายการซื้อที่เงินเข้าเคยบวกให้ (pure)
+function reverseContributionBuy(holdings, holdingId, buyId) {
+  const h = (holdings || []).find((x) => x.id === holdingId);
+  const buy = h && (h.buys || []).find((b) => b.id === buyId);
+  if (!buy) return holdings;
+  const newShares = Math.max(0, Number(h.shares || 0) - Number(buy.shares || 0));
+  const newTotalCost = Number(h.shares || 0) * Number(h.avgCost || 0) - Number(buy.shares || 0) * Number(buy.price || 0);
+  const newAvgCost = newShares > 0 ? newTotalCost / newShares : 0;
+  const patch = { shares: newShares, avgCost: newAvgCost, buys: (h.buys || []).filter((b) => b.id !== buyId) };
+  if (h.currency === 'USD') { const newTHB = holdingCostBasisTHB(h) - Number(buy.amount || 0); const usdCost = newShares * newAvgCost; patch.purchaseFx = usdCost > 0 ? newTHB / usdCost : h.purchaseFx; }
+  return holdings.map((x) => (x.id === holdingId ? { ...x, ...patch } : x));
+}
+
 function holdingCAGR(h) {
   if (!h.purchaseDate) return null;
   const years = (Date.now() - new Date(h.purchaseDate).getTime()) / (365.25 * 24 * 3600 * 1000);
@@ -1491,40 +1542,8 @@ export default function App() {
     // เลือกกองทุน/หุ้นปลายทางไว้ → บวกยอดซื้อเข้ากองทุนนั้นให้เลย (ไม่ต้องไปกรอกซ้ำในหน้าบัญชี) — อัปเดตบัญชีก่อน แล้วค่อย append รายการเงินเข้า กันเขียนทับกัน
     let entryOut = { ...entry };
     delete entryOut.newHoldingName;
-    if (entry.accountId && (entry.holdingId || entry.newHoldingName) && entry.source !== 'personal_withdraw' && Number(entry.amount) > 0) {
-      const acc = accounts.find((a) => a.id === entry.accountId);
-      if (acc && Array.isArray(acc.holdings)) {
-        const cur = acc.category === 'dime' ? 'USD' : 'THB';
-        let holdings = acc.holdings;
-        let hid = entry.holdingId;
-        if (!hid && entry.newHoldingName) {
-          hid = uid();
-          holdings = [...holdings, { id: hid, symbol: entry.newHoldingName, name: entry.newHoldingName, shares: 0, avgCost: 0, currency: cur, purchaseFx: cur === 'USD' ? 36 : 1, currentPrice: 0, currentFx: cur === 'USD' ? 36 : 1, lastUpdated: '', purchaseDate: '', dividends: [], sells: [], buys: [] }];
-        }
-        const h = holdings.find((x) => x.id === hid);
-        if (h) {
-          const amountTHB = Number(entry.amount);
-          const fx = cur === 'USD' ? Number(h.currentFx || h.purchaseFx || 36) : 1;
-          const amountForeign = cur === 'USD' ? (Number(entry.usdAmount) > 0 ? Number(entry.usdAmount) : amountTHB / fx) : amountTHB;
-          const price = Number(h.currentPrice || h.avgCost || 0);
-          const label = h.symbol || h.name || '';
-          if (price > 0) {
-            const eShares = amountForeign / price;
-            const oldShares = Number(h.shares || 0), oldAvg = Number(h.avgCost || 0);
-            const newShares = oldShares + eShares;
-            const newAvg = newShares > 0 ? (oldShares * oldAvg + eShares * price) / newShares : oldAvg;
-            const buyId = uid();
-            const patch = { shares: newShares, avgCost: newAvg, purchaseDate: h.purchaseDate || entry.date, lastUpdated: new Date().toISOString().slice(0, 10), buys: [{ id: buyId, date: entry.date, shares: eShares, price, amount: amountTHB }, ...(h.buys || [])] };
-            if (cur === 'USD') { const oldTHB = holdingCostBasisTHB(h); const newCostF = newShares * newAvg; patch.purchaseFx = newCostF > 0 ? (oldTHB + amountTHB) / newCostF : h.purchaseFx; }
-            holdings = holdings.map((x) => (x.id === hid ? { ...x, ...patch } : x));
-            entryOut = { ...entryOut, holdingId: hid, holdingLabel: label, buyId };
-          } else {
-            entryOut = { ...entryOut, holdingId: hid, holdingLabel: label, buyPending: true };
-          }
-          updateAccount(entry.accountId, { holdings });
-        }
-      }
-    }
+    const applied = applyContributionBuy(accounts.find((a) => a.id === entry.accountId), entry);
+    if (applied) { entryOut = applied.entryOut; updateAccount(entry.accountId, { holdings: applied.holdings }); }
     persistAppend('contributions', { id: uid(), ...entryOut });
     entry = { ...entry, ...(entryOut.holdingLabel ? { sourceSymbol: entry.sourceSymbol || entryOut.holdingLabel } : {}) };
     if (!notify || entry.source === 'rental') return; // rental: มีข้อความแจ้งเตือนเฉพาะทางที่ addRentInstallment ส่งให้แล้ว (บอกชื่อบ้าน+ยอดขาด) กันส่งซ้ำ; notify=false: ใช้ตอนเขียนหลายรายการพร้อมกัน (batch) แล้วจะส่งสรุปทีเดียวแทน กันสแปม LINE
@@ -1555,12 +1574,37 @@ export default function App() {
     persist({ ...baseSt, contributions: (baseSt.contributions || contributions).filter((x) => x.id !== id) });
   };
   const updateContribution = (id, patch) => persist({ ...state, contributions: contributions.map((c) => (c.id === id ? { ...c, ...patch } : c)) });
+  // แก้ไขเงินเข้าจากหน้าเงินเข้า: ถ้าเปลี่ยนยอด/วันที่/บัญชี/กองทุนปลายทาง → ย้อนหน่วยที่เคยบวก แล้วบวกใหม่ตามค่าใหม่ (บันทึกบัญชีครั้งเดียว กันเขียนทับกัน)
+  const editContribution = (id, patch) => {
+    const old = contributions.find((c) => c.id === id);
+    if (!old) return;
+    const next = { ...old, ...patch };
+    const linkKeys = ['accountId', 'holdingId', 'amount', 'usdAmount']; // เปลี่ยนแค่วันที่ไม่ต้องคำนวณหน่วยใหม่
+    const linkChanged = linkKeys.some((k) => String(old[k] ?? '') !== String(next[k] ?? '')) || !!patch.newHoldingName || ((old.source === 'personal_withdraw') !== (next.source === 'personal_withdraw'));
+    const involvesHolding = !!(old.buyId || old.buyPending || old.holdingId || next.holdingId || patch.newHoldingName);
+    if (!linkChanged || !involvesHolding) { const { newHoldingName, ...rest } = patch; updateContribution(id, rest); return; }
+    let accs = accounts;
+    if (old.buyId && old.holdingId) accs = accs.map((a) => (a.id === old.accountId ? { ...a, holdings: reverseContributionBuy(a.holdings, old.holdingId, old.buyId) } : a));
+    let cleaned = { ...next };
+    delete cleaned.buyId; delete cleaned.buyPending; delete cleaned.holdingLabel;
+    if (!cleaned.holdingId) delete cleaned.holdingId;
+    if (cleaned.holdingId === '__new__') delete cleaned.holdingId;
+    const applied = applyContributionBuy(accs.find((a) => a.id === cleaned.accountId), cleaned);
+    if (applied) { accs = accs.map((a) => (a.id === cleaned.accountId ? { ...a, holdings: applied.holdings } : a)); cleaned = applied.entryOut; }
+    delete cleaned.newHoldingName;
+    if (accs !== accounts) persistAccountsFull(accs);
+    const base = stateRef.current || state;
+    persist({ ...base, contributions: (base.contributions || contributions).map((c) => (c.id === id ? stripUndefined(cleaned) : c)) });
+  };
   const changeTargetDate = (d) => persist({ ...state, targetDate: d });
   const changeGoal = (v) => persist({ ...state, goalNetWorth: v });
   const changeFinnhubKey = (v) => persist({ ...state, finnhubKey: v });
   const changeGoogleClientId = (v) => persist({ ...state, googleClientId: v });
   const changeNotifyDisplayName = (v) => persist({ ...state, notifyDisplayName: v });
   const changeLineNotifyEnabled = (v) => persist({ ...state, lineNotifyEnabled: v });
+  // เครื่องที่รับแจ้งเตือนบนหน้าจอ — เก็บใน state.pushSubs ของบัญชีนี้ (cron-reminders อ่านไปส่งทุกเช้า)
+  const addPushSub = (sub) => { const base = stateRef.current || state; const list = (base.pushSubs || []).filter((x) => x.endpoint !== sub.endpoint); persist({ ...base, pushSubs: [...list, sub] }); };
+  const removePushSub = (endpoint) => { const base = stateRef.current || state; persist({ ...base, pushSubs: (base.pushSubs || []).filter((x) => x.endpoint !== endpoint) }); };
 
   function addHolding(accountId) {
     const acc = accounts.find((a) => a.id === accountId);
@@ -2839,6 +2883,7 @@ export default function App() {
           openToLastTab={state.openToLastTab} onChangeOpenToLastTab={(v) => persist({ ...state, openToLastTab: v })}
           notifyDisplayName={state.notifyDisplayName} userEmail={user && user.email} onChangeNotifyDisplayName={changeNotifyDisplayName}
           lineNotifyEnabled={state.lineNotifyEnabled !== false} onChangeLineNotifyEnabled={changeLineNotifyEnabled}
+          pushSubs={state.pushSubs || []} onAddPushSub={addPushSub} onRemovePushSub={removePushSub}
           onBackupNow={() => runBackup(false)} backupBusy={backupBusy} backupMsg={backupMsg} lastBackupAt={state.lastBackupAt} autoBackup={state.autoBackup !== false} onChangeAutoBackup={(v) => persist({ ...state, autoBackup: v })} onDownloadBackup={downloadBackupFile} />
       )}
 
@@ -2863,7 +2908,7 @@ export default function App() {
           onSellHolding={sellHolding} onRemoveSell={removeSell} onRemoveBuy={removeBuy} onUpdateSell={updateSell} onUpdateBuy={updateBuy} onAddContribution={addContribution} onRecordYieldTech={recordYieldTechWithdrawal} onRecordYieldTechBatch={recordYieldTechWithdrawalsBatch} onRecordBuySellBatch={recordBuySellBatch} onRemoveYieldTechHistory={removeYieldTechHistory} onUpdateYieldTechHistory={updateYieldTechHistory} customDestinationList={customDestinationList} onAddCustomDestination={addCustomDestination}
           onAddGoldLot={addGoldLot} onUpdateGoldLot={updateGoldLot} onRemoveGoldLot={removeGoldLot} onSellGoldLot={sellGoldLot} onUnsellGoldLot={unsellGoldLot} onSetGoldPrice={setGoldPrice} onRefreshGoldPrice={refreshGoldPrice} goldShopList={goldShopList} onAddGoldShop={addGoldShop} />
       )}
-      {tab === 'savings' && <SavingsTab accounts={accounts} properties={properties} contributions={contributions} onAdd={addContribution} onRemove={removeContribution} onUpdate={updateContribution} customDestinationList={customDestinationList} onAddCustomDestination={addCustomDestination} onAddCustomSource={addCustomSource} customSourceList={customSourceList} onAddToCalendar={addPropertyEventToCalendar} googleConnected={!!googleToken} expenseCategories={expenseCategories} onAddExpense={addExpense} />}
+      {tab === 'savings' && <SavingsTab accounts={accounts} properties={properties} contributions={contributions} onAdd={addContribution} onRemove={removeContribution} onUpdate={editContribution} customDestinationList={customDestinationList} onAddCustomDestination={addCustomDestination} onAddCustomSource={addCustomSource} customSourceList={customSourceList} onAddToCalendar={addPropertyEventToCalendar} googleConnected={!!googleToken} expenseCategories={expenseCategories} onAddExpense={addExpense} />}
       {tab === 'income' && <NewsTab news={investmentNews} accounts={accounts} onSaved={saveInvestmentNews} dividendCalendar={dividendCalendar} onSavedDividends={saveDividendCalendar} onAddToCalendar={addPropertyEventToCalendar} googleConnected={!!googleToken} />}
       {tab === 'reports' && <ReportsTab contributions={contributions} accounts={accounts} costBasisByAccount={costBasisByAccount} history={history} />}
       {tab === 'expenses' && <ExpensesTab expenses={expenses} categories={expenseCategories} onAdd={addExpense} onRemove={removeExpense} onUpdate={updateExpense} onMoveExpense={moveExpensePayment} onAddCategory={addExpenseCategory}
@@ -3049,24 +3094,31 @@ function TradeEstimateNote({ shares, price, amount, currency, fx, kind }) {
 
 function EditModal({ title, fields, initialValues, onSave, onClose }) {
   const [values, setValues] = useState(initialValues);
-  function setField(key, v) { setValues({ ...values, [key]: v }); }
+  // field.resets = ช่องที่ต้องล้างเมื่อช่องนี้เปลี่ยน, field.showIf(values) = ซ่อน/แสดงตามค่าอื่น, field.options เป็นฟังก์ชันของ values ได้
+  function setField(key, v) {
+    const f = fields.find((x) => x.key === key);
+    const next = { ...values, [key]: v };
+    if (f && f.resets && values[key] !== v) f.resets.forEach((k) => { next[k] = ''; });
+    setValues(next);
+  }
+  const optsOf = (f) => (typeof f.options === 'function' ? f.options(values) : f.options);
   return (
     <div style={{ background: '#00000066' }} className="fixed inset-0 z-50 flex items-end">
       <div style={{ background: PAPER }} className="w-full rounded-t-2xl p-5 max-h-[85vh] overflow-y-auto">
         <div className="flex justify-between items-center mb-4"><p className="text-sm font-semibold">{title || 'แก้ไขรายการ'}</p><button onClick={onClose}><X size={20} color={INK} /></button></div>
-        {fields.map((f) => (
+        {fields.filter((f) => !f.showIf || f.showIf(values)).map((f) => (
           <div key={f.key} className="mb-3">
             <label className="text-xs" style={{ color: SLATE }}>{f.label}</label>
             {f.type === 'organTags' ? (
-              <div className="mt-1"><OrganTagPicker label="แตะเพื่อเพิ่ม/เอาป้ายออก" list={f.options} value={values[f.key]} onChange={(v) => setField(f.key, v)} /></div>
+              <div className="mt-1"><OrganTagPicker label="แตะเพื่อเพิ่ม/เอาป้ายออก" list={optsOf(f)} value={values[f.key]} onChange={(v) => setField(f.key, v)} /></div>
             ) : f.type === 'number' ? (
               <NumInput value={values[f.key]} onChange={(v) => setField(f.key, v)} style={{ border: '1px solid #E7EAF0' }} className="rounded-lg px-3 py-2 text-sm w-full mt-1" />
             ) : f.type === 'select' ? (
               <select value={values[f.key] || ''} onChange={(e) => setField(f.key, e.target.value)} style={{ border: '1px solid #E7EAF0' }} className="rounded-lg px-3 py-2 text-sm w-full mt-1">
-                {(f.options || []).map((o) => <option key={o.value !== undefined ? o.value : o} value={o.value !== undefined ? o.value : o}>{o.label || o}</option>)}
+                {(optsOf(f) || []).map((o) => <option key={o.value !== undefined ? o.value : o} value={o.value !== undefined ? o.value : o}>{o.label || o}</option>)}
               </select>
             ) : f.type === 'select-custom' ? (
-              <AccountPickerWithCustom options={f.options || []} value={values[f.key] || ''} onChange={(v) => setField(f.key, v)} customList={f.customList} onAddCustom={f.onAddCustom} emptyLabel={f.emptyLabel} />
+              <AccountPickerWithCustom options={optsOf(f) || []} value={values[f.key] || ''} onChange={(v) => setField(f.key, v)} customList={f.customList} onAddCustom={f.onAddCustom} emptyLabel={f.emptyLabel} />
             ) : f.type === 'memo' ? (
               <MemoTextField list={f.list} value={values[f.key] || ''} onChange={(v) => setField(f.key, v)} onAddToList={f.onAddToList} placeholder={f.placeholder} className="rounded-lg px-3 py-2 text-sm w-full mt-1" style={{ border: '1px solid #E7EAF0' }} />
             ) : f.type === 'textarea' ? (
@@ -3750,7 +3802,98 @@ function MedicalPhotoAttach({ record, onAddPhoto, onRemovePhoto }) {
   );
 }
 
-function SettingsModal({ finnhubKey, onChange, onClose, googleClientId, onChangeGoogleClientId, googleToken, onConnectCalendar, onDisconnectCalendar, calendarError, reconnecting, openToLastTab, onChangeOpenToLastTab, notifyDisplayName, userEmail, onChangeNotifyDisplayName, lineNotifyEnabled, onChangeLineNotifyEnabled, onBackupNow, backupBusy, backupMsg, lastBackupAt, autoBackup, onChangeAutoBackup, onDownloadBackup }) {
+// ===== แจ้งเตือนบนหน้าจอมือถือ (Web Push) =====
+// กุญแจสาธารณะ VAPID (เปิดเผยได้) — ต้องตรงกับ VAPID_PUBLIC_KEY บน Vercel; กุญแจลับอยู่ใน VAPID_PRIVATE_KEY บน Vercel เท่านั้น
+const VAPID_PUBLIC_KEY = 'BFcsyHUt6KbKFXR3agb8Cp8CqbRgZv8NetgNqNzVj-pqbyLBqmDSca1FCQI4OR6V0ObYUzcZspZWJFGlr41iO90';
+const pushSupported = () => typeof window !== 'undefined' && 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+function b64uToUint8(s) { const pad = '='.repeat((4 - (s.length % 4)) % 4); const raw = atob((s + pad).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from(raw, (c) => c.charCodeAt(0)); }
+async function getPushRegistration() { await navigator.serviceWorker.register('/sw.js'); return navigator.serviceWorker.ready; }
+function pushDeviceLabel() { const ua = navigator.userAgent || ''; const m = ua.match(/;\s*([^;)]+)\s+Build\//); const name = m ? m[1].trim() : ((/(iPhone|iPad)/.exec(ua) || [])[1] || ''); const who = /Android/.test(ua) ? 'Android' : 'มือถือ'; return (name && name.length > 2 ? name : who) + (/SamsungBrowser/.test(ua) ? ' · Samsung Internet' : /Chrome/.test(ua) ? ' · Chrome' : ''); }
+// ลงทะเบียน sw.js ทุกครั้งที่เปิดแอป (ไฟล์นี้ไม่แคชอะไร มีไว้รับแจ้งเตือนอย่างเดียว)
+if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
+  window.addEventListener('load', () => { navigator.serviceWorker.register('/sw.js').catch((e) => console.warn('sw register failed', e)); });
+}
+
+function PushNotifySetting({ pushSubs, onAddPushSub, onRemovePushSub, onToggleAll }) {
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState('');
+  const [myEndpoint, setMyEndpoint] = useState('');
+  const supported = pushSupported();
+  useEffect(() => {
+    if (!supported) return;
+    navigator.serviceWorker.getRegistration().then((reg) => reg && reg.pushManager.getSubscription()).then((sub) => setMyEndpoint(sub ? sub.endpoint : '')).catch(() => {});
+  }, [supported]);
+  const subs = pushSubs || [];
+  const mine = subs.find((x) => x.endpoint === myEndpoint);
+  async function sendTest(subJson) {
+    const r = await fetch('/api/push-test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ subscription: subJson }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.ok) throw new Error(j.error || `ส่งทดสอบไม่สำเร็จ (${r.status}${j.status ? ' / ' + j.status : ''})`);
+  }
+  async function enable() {
+    setBusy(true); setMsg('');
+    try {
+      const perm = await Notification.requestPermission();
+      if (perm !== 'granted') { setMsg('มือถือยังไม่อนุญาตให้แอปแจ้งเตือน — เปิดได้ที่ ตั้งค่า Chrome › การตั้งค่าเว็บไซต์ › การแจ้งเตือน แล้วกดใหม่'); return; }
+      const reg = await getPushRegistration();
+      let sub = await reg.pushManager.getSubscription();
+      if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64uToUint8(VAPID_PUBLIC_KEY) });
+      const j = sub.toJSON();
+      onAddPushSub({ id: Math.random().toString(36).slice(2, 10), endpoint: j.endpoint, keys: j.keys, label: pushDeviceLabel(), addedAt: new Date().toISOString(), enabled: true });
+      setMyEndpoint(j.endpoint);
+      try { await sendTest(j); setMsg('✅ เปิดแล้ว — ส่งแจ้งเตือนทดสอบไปที่เครื่องนี้แล้ว ถ้าไม่เด้งภายใน 1 นาที แจ้ง Claude ได้เลย'); }
+      catch (e) { setMsg(`เปิดในเครื่องแล้ว แต่ส่งทดสอบไม่ผ่าน: ${e.message}`); }
+    } catch (e) {
+      setMsg(`เปิดไม่สำเร็จ: ${e.message || e}`);
+    } finally { setBusy(false); }
+  }
+  async function test() {
+    setBusy(true); setMsg('');
+    try { await sendTest({ endpoint: mine.endpoint, keys: mine.keys }); setMsg('ส่งแล้ว — รอดูแจ้งเตือนด้านบนจอ'); }
+    catch (e) { setMsg(e.message); } finally { setBusy(false); }
+  }
+  async function disableHere() {
+    setBusy(true); setMsg('');
+    try {
+      const reg = await navigator.serviceWorker.getRegistration();
+      const sub = reg && await reg.pushManager.getSubscription();
+      if (sub) await sub.unsubscribe();
+      if (myEndpoint) onRemovePushSub(myEndpoint);
+      setMyEndpoint(''); setMsg('ปิดแจ้งเตือนบนเครื่องนี้แล้ว');
+    } catch (e) { setMsg(`ปิดไม่สำเร็จ: ${e.message || e}`); } finally { setBusy(false); }
+  }
+  return (
+    <div style={{ borderBottom: '1px solid #E7EAF0' }} className="pb-4 mb-4">
+      <p className="text-xs font-semibold" style={{ color: INK }}>📲 แจ้งเตือนบนหน้าจอมือถือ</p>
+      <p className="text-[11px] mb-2" style={{ color: SLATE }}>เรื่องใกล้ถึงกำหนด (นัดหมอ ยาเห็บหมัด ค่าเช่า บัตรเครดิต ประกัน ภาษีรถ ฯลฯ) จะเด้งบนจอทุกเช้า แม้ปิดแอปอยู่ — ส่งพร้อมกับ LINE</p>
+      {!supported ? (
+        <p className="text-[11px]" style={{ color: WARN }}>เบราว์เซอร์นี้ไม่รองรับ — เปิดแอปผ่าน Chrome หรือแอปที่ "เพิ่มลงหน้าจอหลัก" แล้ว</p>
+      ) : mine ? (
+        <div className="flex gap-2">
+          <span className="text-[11px] font-semibold rounded-full px-2.5 py-1 self-center" style={{ background: '#E3F3EA', color: GOOD }}>✓ เปิดอยู่บนเครื่องนี้</span>
+          <button disabled={busy} onClick={test} className="text-xs rounded-lg px-3 py-1.5" style={{ border: `1px solid ${BORDER}`, background: 'white', color: INK }}>ส่งทดสอบ</button>
+          <button disabled={busy} onClick={disableHere} className="text-xs rounded-lg px-3 py-1.5" style={{ border: `1px solid ${BAD}`, color: BAD, background: 'white' }}>ปิด</button>
+        </div>
+      ) : (
+        <button disabled={busy} onClick={enable} className="w-full text-white text-sm font-semibold rounded-lg py-2.5" style={{ background: INK, opacity: busy ? 0.7 : 1 }}>{busy ? 'กำลังเปิด…' : 'เปิดแจ้งเตือนบนเครื่องนี้'}</button>
+      )}
+      {msg && <p className="text-[11px] mt-2" style={{ color: msg.startsWith('✅') || msg.startsWith('ส่งแล้ว') || msg.startsWith('ปิดแจ้ง') ? GOOD : BAD }}>{msg}</p>}
+      {subs.length > 0 && (
+        <div className="mt-2">
+          <p className="text-[10px]" style={{ color: SLATE }}>เครื่องที่รับแจ้งเตือนของบัญชีนี้ ({subs.length})</p>
+          {subs.map((x) => (
+            <div key={x.endpoint} className="flex justify-between items-center text-[11px] py-1" style={{ borderTop: `1px solid ${BORDER}` }}>
+              <span>{x.endpoint === myEndpoint ? '📱 ' : ''}{x.label || 'อุปกรณ์'} · {x.addedAt ? formatDateDMY(x.addedAt.slice(0, 10)) : ''}</span>
+              {x.endpoint !== myEndpoint && <button onClick={() => onRemovePushSub(x.endpoint)} className="text-[11px]" style={{ color: BAD }}>เอาออก</button>}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SettingsModal({ finnhubKey, onChange, onClose, googleClientId, onChangeGoogleClientId, googleToken, onConnectCalendar, onDisconnectCalendar, calendarError, reconnecting, openToLastTab, onChangeOpenToLastTab, notifyDisplayName, userEmail, onChangeNotifyDisplayName, lineNotifyEnabled, onChangeLineNotifyEnabled, pushSubs, onAddPushSub, onRemovePushSub, onBackupNow, backupBusy, backupMsg, lastBackupAt, autoBackup, onChangeAutoBackup, onDownloadBackup }) {
   return (
     <div style={{ background: '#00000066' }} className="fixed inset-0 z-50 flex items-end">
       <div style={{ background: PAPER }} className="w-full rounded-t-2xl p-5 max-h-[80vh] overflow-y-auto">
@@ -3779,6 +3922,8 @@ function SettingsModal({ finnhubKey, onChange, onClose, googleClientId, onChange
             </button>
           </div>
         </div>
+
+        <PushNotifySetting pushSubs={pushSubs} onAddPushSub={onAddPushSub} onRemovePushSub={onRemovePushSub} />
 
         <div style={{ borderBottom: '1px solid #E7EAF0' }} className="pb-4 mb-4">
           <p className="text-xs font-semibold mb-1" style={{ color: INK }}>ชื่อที่แสดงในแจ้งเตือน LINE</p>
@@ -6822,7 +6967,7 @@ function SavingsTab({ accounts, properties, contributions, onAdd, onRemove, onUp
           </div>
         </div>
       )}
-      <p className="text-[10px] mt-1" style={{ color: SLATE }}>เวอร์ชันแอป: 3 ธ.ค. 21:00 (v-medhist1)</p>
+      <p className="text-[10px] mt-1" style={{ color: SLATE }}>เวอร์ชันแอป: 8 ธ.ค. 19:30 (v-push1)</p>
       <div className="flex gap-2 mb-2 mt-1">
         <div className="flex-1 flex items-center gap-2 rounded-xl px-3 py-2" style={{ background: 'white', border: `1px solid ${BORDER}` }}>
           <Search size={14} color={SLATE} />
@@ -6961,12 +7106,18 @@ function SavingsTab({ accounts, properties, contributions, onAdd, onRemove, onUp
       )}
       {editing && (
         <EditModal title="แก้ไขเงินเข้า" onClose={() => setEditing(null)}
-          initialValues={{ date: editing.date, amount: editing.amount, source: editing.source, accountId: editing.accountId, note: editing.note || '' }}
+          initialValues={{ date: editing.date, amount: editing.amount, source: editing.source, accountId: editing.accountId, note: editing.note || '', holdingId: editing.holdingId || '', newHoldingName: '', usdAmount: editing.usdAmount || '' }}
           fields={[
             { key: 'date', label: 'วันที่', type: 'date' },
             { key: 'amount', label: 'จำนวนเงิน', type: 'number' },
             { key: 'source', label: 'แหล่งที่มา', type: 'select', options: SOURCES.filter((s) => !s.hidden || s.id === editing.source).map((s) => ({ value: s.id, label: s.label })) },
-            { key: 'accountId', label: 'บัญชีปลายทาง', type: 'select-custom', options: accounts.map((a) => ({ value: a.id, label: a.name })), customList: customDestinationList, onAddCustom: onAddCustomDestination },
+            { key: 'accountId', label: 'บัญชีปลายทาง', type: 'select-custom', options: accounts.map((a) => ({ value: a.id, label: a.name })), customList: customDestinationList, onAddCustom: onAddCustomDestination, resets: ['holdingId', 'newHoldingName', 'usdAmount'] },
+            // เลือกกองทุน/หุ้นในบัญชีปลายทาง (เหมือนฟอร์มเพิ่มเงินเข้า) — แก้แล้วระบบย้อนหน่วยเดิมและบวกหน่วยใหม่ให้
+            { key: 'holdingId', label: 'ซื้อกองทุน/หุ้นตัวไหน (ไม่บังคับ — ถ้าเลือก ระบบบวกหน่วยให้)', type: 'select',
+              showIf: (v) => v.source !== 'personal_withdraw' && Array.isArray((accounts.find((a) => a.id === v.accountId) || {}).holdings),
+              options: (v) => [{ value: '', label: '— ไม่ระบุกองทุน —' }, ...((accounts.find((a) => a.id === v.accountId) || {}).holdings || []).map((h) => ({ value: h.id, label: h.symbol || h.name || '(ไม่มีชื่อ)' })), { value: '__new__', label: '+ ตัวใหม่ (พิมพ์ชื่อด้านล่าง)' }] },
+            { key: 'newHoldingName', label: 'ชื่อ/สัญลักษณ์กองทุนตัวใหม่', type: 'text', showIf: (v) => v.holdingId === '__new__' },
+            { key: 'usdAmount', label: 'จำนวน USD ที่ซื้อได้ (ถ้ามี)', type: 'number', showIf: (v) => (accounts.find((a) => a.id === v.accountId) || {}).category === 'dime' && !!v.holdingId },
             ...(editing.source === 'personal_withdraw' ? [{ key: 'note', label: 'โน้ต (เอาไปทำอะไร)', type: 'text' }] : []),
           ]}
           onSave={(v) => {
@@ -6980,6 +7131,9 @@ function SavingsTab({ accounts, properties, contributions, onAdd, onRemove, onUp
             if (editing.accountId !== v.accountId) changed.push({ label: 'ปลายทาง', value: `${oldAcc?.name || editing.accountId || '-'} → ${newAcc?.name || v.accountId || '-'}` });
             if (editing.source !== v.source) changed.push({ label: 'แหล่งที่มา', value: `${oldSrc} → ${newSrc}` });
             if (editing.date !== v.date) changed.push({ label: 'วันที่', value: `${formatDateDMY(editing.date)} → ${formatDateDMY(v.date)}` });
+            const holdName = (accId, hid) => { if (hid === '__new__') return v.newHoldingName || 'ตัวใหม่'; const a = accounts.find((x) => x.id === accId); const h = a && (a.holdings || []).find((x) => x.id === hid); return h ? (h.symbol || h.name) : ''; };
+            const newHid = v.holdingId === '__new__' ? '__new__' : (v.holdingId || '');
+            if ((editing.holdingId || '') !== newHid) changed.push({ label: 'กองทุน', value: `${editing.holdingLabel || holdName(editing.accountId, editing.holdingId) || '-'} → ${holdName(v.accountId, newHid) || '-'}` });
             if ((editing.note || '') !== (v.note || '')) changed.push({ label: 'โน้ต', value: `${editing.note || '-'} → ${v.note || '-'}` });
             // ระบุยอดเงิน+วันที่ของรายการไว้เสมอ (ใช้ยอด/วันที่เดิมเป็นตัวบอกว่าแก้ "รายการไหน" เผื่อวันนั้นมีหลายรายการ)
             if (changed.length) sendLineFlex(`แก้ไขเงินเข้า ฿${fmt(editing.amount)} (${oldSrc})`, buildFlexCard({
@@ -6987,7 +7141,11 @@ function SavingsTab({ accounts, properties, contributions, onAdd, onRemove, onUp
               rows: [{ label: 'รายการเดิม', value: `฿${fmt(editing.amount)} วันที่ ${formatDateDMY(editing.date)}` }, ...changed],
               tab: 'savings',
             }));
-            onUpdate(editing.id, { date: v.date, amount: Number(v.amount) || 0, source: v.source, accountId: v.accountId, note: v.note });
+            const destIsHold = Array.isArray((accounts.find((a) => a.id === v.accountId) || {}).holdings) && v.source !== 'personal_withdraw';
+            onUpdate(editing.id, { date: v.date, amount: Number(v.amount) || 0, source: v.source, accountId: v.accountId, note: v.note,
+              holdingId: destIsHold && v.holdingId && v.holdingId !== '__new__' ? v.holdingId : undefined,
+              ...(destIsHold && v.holdingId === '__new__' && (v.newHoldingName || '').trim() ? { newHoldingName: v.newHoldingName.trim() } : {}),
+              usdAmount: destIsHold && Number(v.usdAmount) > 0 ? Number(v.usdAmount) : undefined });
             setEditing(null);
           }}
         />
