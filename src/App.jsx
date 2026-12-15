@@ -1124,7 +1124,7 @@ export default function App() {
       if (!appliedLastTabRef.current) {
         appliedLastTabRef.current = true;
         const path = typeof window !== 'undefined' ? window.location.pathname : '';
-        const isPlainEntry = path.indexOf('/expense') !== 0 && path.indexOf('/realestate') !== 0 && new URLSearchParams(window.location.search).get('quick') !== 'expense';
+        const isPlainEntry = path.indexOf('/expense') !== 0 && path.indexOf('/realestate') !== 0 && new URLSearchParams(window.location.search).get('quick') !== 'expense' && !new URLSearchParams(window.location.search).get('tab');
         if (isPlainEntry && data.openToLastTab && data.lastUsedTab) setTab(data.lastUsedTab);
       }
      } catch (e) {
