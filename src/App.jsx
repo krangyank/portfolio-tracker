@@ -501,7 +501,7 @@ async function driveUploadBackup(accessToken, jsonText) {
   }
   if (!res.ok) { let m = ''; try { m = (await res.json()).error.message; } catch (e) { /* ignore */ } throw new Error(m || `อัพโหลดไม่สำเร็จ (${res.status})`); }
 }
-const BACKUP_STRIP_KEYS = ['finnhubKey', 'googleRefreshToken', 'googleClientId'];
+const BACKUP_STRIP_KEYS = ['finnhubKey', 'googleRefreshToken', 'googleClientId', 'widgetKey', 'pushSubs'];
 
 async function exchangeGoogleCode(clientId, code) {
   const res = await fetch('/api/google-token', {
@@ -783,7 +783,7 @@ export default function App() {
     if (path.indexOf('/realestate') === 0) return 'realestate';
     if (new URLSearchParams(window.location.search).get('quick') === 'expense') return 'expenses';
     // รองรับลิงก์เปิดแอปตรงไปยังแท็บที่ต้องการ เช่น จากปุ่ม "เปิดในแอป" ในการ์ด LINE Flex Message: ?tab=pets
-    const validTabs = ['dashboard', 'accounts', 'savings', 'reports', 'expenses', 'pets', 'realestate', 'insurance'];
+    const validTabs = ['dashboard', 'accounts', 'savings', 'reports', 'expenses', 'pets', 'realestate', 'insurance', 'vehicles'];
     const tabParam = new URLSearchParams(window.location.search).get('tab');
     if (tabParam && validTabs.includes(tabParam)) return tabParam;
     return 'dashboard';
@@ -2884,6 +2884,7 @@ export default function App() {
           notifyDisplayName={state.notifyDisplayName} userEmail={user && user.email} onChangeNotifyDisplayName={changeNotifyDisplayName}
           lineNotifyEnabled={state.lineNotifyEnabled !== false} onChangeLineNotifyEnabled={changeLineNotifyEnabled}
           pushSubs={state.pushSubs || []} onAddPushSub={addPushSub} onRemovePushSub={removePushSub}
+          widgetKey={state.widgetKey || ''} onSetWidgetKey={(k) => persist({ ...(stateRef.current || state), widgetKey: k })}
           onBackupNow={() => runBackup(false)} backupBusy={backupBusy} backupMsg={backupMsg} lastBackupAt={state.lastBackupAt} autoBackup={state.autoBackup !== false} onChangeAutoBackup={(v) => persist({ ...state, autoBackup: v })} onDownloadBackup={downloadBackupFile} />
       )}
 
@@ -3893,7 +3894,38 @@ function PushNotifySetting({ pushSubs, onAddPushSub, onRemovePushSub, onToggleAl
   );
 }
 
-function SettingsModal({ finnhubKey, onChange, onClose, googleClientId, onChangeGoogleClientId, googleToken, onConnectCalendar, onDisconnectCalendar, calendarError, reconnecting, openToLastTab, onChangeOpenToLastTab, notifyDisplayName, userEmail, onChangeNotifyDisplayName, lineNotifyEnabled, onChangeLineNotifyEnabled, pushSubs, onAddPushSub, onRemovePushSub, onBackupNow, backupBusy, backupMsg, lastBackupAt, autoBackup, onChangeAutoBackup, onDownloadBackup }) {
+// ===== ลิงก์ลับสำหรับวิดเจ็ตหน้าจอหลัก (วิดเจ็ตของแอป Claude) — /api/widget อ่านอย่างเดียว =====
+function WidgetLinkSetting({ widgetKey, onSetWidgetKey }) {
+  const [copied, setCopied] = useState('');
+  const base = typeof window !== 'undefined' ? window.location.origin : '';
+  const newKey = () => { const b = new Uint8Array(24); crypto.getRandomValues(b); return btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
+  const links = widgetKey ? [['สำหรับวิดเจ็ต (JSON)', `${base}/api/widget?k=${widgetKey}`], ['หน้าเว็บอ่านง่าย', `${base}/api/widget?k=${widgetKey}&format=html`]] : [];
+  const copy = (label, url) => { try { navigator.clipboard.writeText(url); setCopied(label); setTimeout(() => setCopied(''), 2000); } catch (e) { /* ignore */ } };
+  return (
+    <div style={{ borderBottom: '1px solid #E7EAF0' }} className="pb-4 mb-4">
+      <p className="text-xs font-semibold" style={{ color: INK }}>🧩 วิดเจ็ตหน้าจอหลัก</p>
+      <p className="text-[11px] mb-2" style={{ color: SLATE }}>ลิงก์ลับให้วิดเจ็ตดึง "เรื่องใกล้ถึงกำหนด" + "เงินเข้าเดือนนี้" ไปโชว์บนหน้าจอหลัก — ใครมีลิงก์นี้ก็เห็นข้อมูลชุดนี้โดยไม่ต้องล็อกอิน (ไม่มียอดบัญชี/หุ้น) อย่าส่งให้คนอื่น ถ้าหลุดให้กด "เปลี่ยนลิงก์"</p>
+      {!widgetKey ? (
+        <button onClick={() => onSetWidgetKey(newKey())} className="w-full text-white text-sm font-semibold rounded-lg py-2.5" style={{ background: INK }}>สร้างลิงก์วิดเจ็ต</button>
+      ) : (
+        <>
+          {links.map(([label, url]) => (
+            <div key={label} className="flex items-center gap-2 mb-1.5">
+              <span className="text-[11px] flex-1 min-w-0 truncate" style={{ color: SLATE }}>{label}</span>
+              <button onClick={() => copy(label, url)} className="text-xs rounded-lg px-3 py-1.5" style={{ border: `1px solid ${BORDER}`, background: 'white', color: INK }}>{copied === label ? '✓ คัดลอกแล้ว' : 'คัดลอก'}</button>
+            </div>
+          ))}
+          <div className="flex gap-2 mt-1">
+            <button onClick={() => { if (window.confirm('เปลี่ยนลิงก์ใหม่? ลิงก์เดิมจะใช้ไม่ได้ทันที และต้องอัปเดตลิงก์ในวิดเจ็ต')) onSetWidgetKey(newKey()); }} className="text-xs rounded-lg px-3 py-1.5" style={{ border: `1px solid ${BORDER}`, background: 'white', color: INK }}>เปลี่ยนลิงก์</button>
+            <button onClick={() => { if (window.confirm('ปิดลิงก์วิดเจ็ต? วิดเจ็ตจะหยุดแสดงข้อมูล')) onSetWidgetKey(''); }} className="text-xs rounded-lg px-3 py-1.5" style={{ border: `1px solid ${BAD}`, color: BAD, background: 'white' }}>ปิดลิงก์</button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+function SettingsModal({ finnhubKey, onChange, onClose, googleClientId, onChangeGoogleClientId, googleToken, onConnectCalendar, onDisconnectCalendar, calendarError, reconnecting, openToLastTab, onChangeOpenToLastTab, notifyDisplayName, userEmail, onChangeNotifyDisplayName, lineNotifyEnabled, onChangeLineNotifyEnabled, pushSubs, onAddPushSub, onRemovePushSub, widgetKey, onSetWidgetKey, onBackupNow, backupBusy, backupMsg, lastBackupAt, autoBackup, onChangeAutoBackup, onDownloadBackup }) {
   return (
     <div style={{ background: '#00000066' }} className="fixed inset-0 z-50 flex items-end">
       <div style={{ background: PAPER }} className="w-full rounded-t-2xl p-5 max-h-[80vh] overflow-y-auto">
@@ -3924,6 +3956,7 @@ function SettingsModal({ finnhubKey, onChange, onClose, googleClientId, onChange
         </div>
 
         <PushNotifySetting pushSubs={pushSubs} onAddPushSub={onAddPushSub} onRemovePushSub={onRemovePushSub} />
+        <WidgetLinkSetting widgetKey={widgetKey} onSetWidgetKey={onSetWidgetKey} />
 
         <div style={{ borderBottom: '1px solid #E7EAF0' }} className="pb-4 mb-4">
           <p className="text-xs font-semibold mb-1" style={{ color: INK }}>ชื่อที่แสดงในแจ้งเตือน LINE</p>
@@ -6967,7 +7000,7 @@ function SavingsTab({ accounts, properties, contributions, onAdd, onRemove, onUp
           </div>
         </div>
       )}
-      <p className="text-[10px] mt-1" style={{ color: SLATE }}>เวอร์ชันแอป: 8 ธ.ค. 20:00 (v-wtmed1)</p>
+      <p className="text-[10px] mt-1" style={{ color: SLATE }}>เวอร์ชันแอป: 23 ธ.ค. 22:30 (v-widget1)</p>
       <div className="flex gap-2 mb-2 mt-1">
         <div className="flex-1 flex items-center gap-2 rounded-xl px-3 py-2" style={{ background: 'white', border: `1px solid ${BORDER}` }}>
           <Search size={14} color={SLATE} />
